@@ -56,6 +56,12 @@ final class ConformanceEntity {
 }
 
 /// A single conformance expectation, usable without `package:test`.
+///
+/// When driving [transportContractCases] directly (a custom runner), apply
+/// [skipReason] yourself: a case that cannot be exercised for the given
+/// capabilities, or for the given entity shape, returns without asserting and
+/// would otherwise count as a silent pass. [runTransportContractSuite] does
+/// this for you and reports such cases as skipped.
 final class ConformanceCase {
   const ConformanceCase({
     required this.name,

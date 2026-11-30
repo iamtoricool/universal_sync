@@ -10,10 +10,16 @@ without re-deriving the rules from scratch.
 ## Usage
 
 ```yaml
+dependencies:
+  universal_sync: ^0.1.0      # the adapter itself implements SyncTransport
 dev_dependencies:
   test: ^1.33.0
   universal_sync_conformance: ^0.1.0
 ```
+
+`universal_sync` is a regular dependency because an adapter defines
+`SyncTransport`, `PushOutcome` and `SyncFailure` from it; the conformance suite
+is a dev-only concern.
 
 ```dart
 // test/conformance_test.dart
