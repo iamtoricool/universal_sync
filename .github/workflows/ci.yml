@@ -31,6 +31,14 @@ jobs:
         working-directory: examples/drift_app
         run: dart run build_runner build
 
+      # `universal_sync_builder` and `drift_dev` both format with
+      # `DartFormatter`'s default 80-column width and never read
+      # `analysis_options.yaml`. Re-apply `dart format`, which does honour the
+      # project's declared `page_width`, so the committed generated files match
+      # the repository format width instead of the generator default.
+      - name: Format generated code to the project page width
+        run: dart format examples/drift_app/lib
+
       - name: Verify generated code is current
         run: git diff --exit-code -- examples/drift_app/lib
 

@@ -45,6 +45,13 @@ final class SyncBuilder implements Builder {
         '${imports.map((import) => "import '$import';").join('\n')}\n\n'
         '$generatedPreamble\n'
         '${bodies.join('\n\n')}';
+    // Formatter width is intentionally left at `dart_style`'s default (80).
+    // `DartFormatter` does not read `analysis_options.yaml`, so this generator
+    // emits 80-column output regardless of the repository's `page_width`. CI
+    // re-applies `dart format` (which *does* honour `page_width`) to generated
+    // files after `build_runner`, so the committed state matches the project
+    // format width while generators that ignore `analysis_options` (this one
+    // and `drift_dev`) stay deterministic.
     final formatter = DartFormatter(
       languageVersion: DartFormatter.latestLanguageVersion,
     );
