@@ -57,7 +57,9 @@ applied:
   The change becomes immutable and replays as-is.
 
 Misreporting `notSent` can drop an update. Only report it when the adapter can
-prove nothing was delivered.
+prove nothing was delivered, and only after advertising
+`deliveryCertainty: true`; without that capability the engine ignores the field
+and takes the `maybeApplied` path.
 
 ## Pull
 
@@ -90,16 +92,35 @@ final class SyncTransportCapabilities {
   final bool serverTimestamps;
   final bool tombstones;
   final bool idempotency;
-  final bool atomicMultiEntity;
+  final bool atomicMultiEntity;   // reserved, see below
   final bool deliveryCertainty;
   final Set<CursorKind> cursors;
 }
 ```
 
-`UniversalSync.open()` cross-checks capabilities against registered entities and
-throws `SyncCapabilityMismatch` when a requirement cannot be met (for example,
-an entity with server-managed columns on a transport without
-`serverTimestamps`).
+Each flag is read by the engine; none are advisory-only:
+
+- **`serverTimestamps`** is checked at `UniversalSync.open()` against every
+  registered entity. Declaring server-managed columns on a transport without it
+  throws `SyncCapabilityMismatch`.
+- **`deliveryCertainty`** decides whether `notSent` failures are believed. When
+  `true`, a `notSent` `TransientFailure`/`RateLimited` keeps the outbox row
+  coalescible. When `false` (the default) the engine treats *every* failure as
+  `maybeApplied`: the row becomes immutable and replays as-is. Adapters must
+  advertise `true` before they may return `notSent` and benefit from
+  coalescing.
+- **`cursors`** is validated at pull time, not at `open()`. Before sending a
+  cursor restored from the journal the engine checks its kind against this set;
+  it also checks a non-null `PullPage.nextCursor`. A kind that is missing emits
+  `TransportContractViolation` naming the entity, the cursor kind and the
+  advertised kinds, and the pull loop stops for that entity without throwing.
+  A null `nextCursor` is always accepted.
+- **`tombstones`** and **`idempotency`** describe backend behavior the engine
+  relies on but cannot observe; declaring them truthfully keeps pull deletes and
+  retries correct.
+- **`atomicMultiEntity`** is reserved for future use. The engine sends one
+  entity per `push` request, so advertising `true` changes nothing yet:
+  `pushMany` is not called and multi-entity atomicity is not available.
 
 ## Adapter checklist
 
@@ -112,4 +133,5 @@ an entity with server-managed columns on a transport without
 4. Honour the batch size and byte budget supplied by the engine.
 5. Run `runTransportContractSuite` from
    [`universal_sync_conformance`](../../universal_sync_conformance) against your
-   implementation.
+   implementation. It is the executable home for these expectations;
+   `FakeTransport` in `lib/testing.dart` remains the reference implementation.

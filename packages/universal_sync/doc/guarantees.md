@@ -26,6 +26,13 @@
 `TransientFailure(notSent)` keeps a row coalescible. `maybeApplied` makes it
 immutable so a timed-out request is never silently rewritten.
 
+Delivery certainty is negotiated, not assumed. Only a transport advertising
+`SyncTransportCapabilities.deliveryCertainty: true` has its `notSent` failures
+believed. When the flag is `false` (the default) every failure is treated as
+`maybeApplied`: the row becomes immutable and replays as-is, even if the
+adapter reported `notSent`. This makes a misreported `notSent` expensive in
+coalescing but never lossy.
+
 ## Deletes and resurrection
 
 - A local delete records a tombstone before the push is queued.
@@ -74,5 +81,8 @@ joins and writes made directly through Drift are invisible to the engine unless
 - Ordering is per key, not global.
 - Pull pages are delta-based; a full remote snapshot is not available.
 - `pushConcurrency` / `pullConcurrency` are accepted but currently sequential.
+- Multi-entity atomic push is not used by the engine yet: it sends one entity
+  per request via `push`, and `SyncTransport.pushMany` /
+  `SyncTransportCapabilities.atomicMultiEntity` are reserved for future wiring.
 - Reconcile mode (detecting writes that bypassed the facade) is not implemented;
   use the typed facade or `markDirty()`.

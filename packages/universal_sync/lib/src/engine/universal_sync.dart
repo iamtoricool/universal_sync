@@ -133,6 +133,14 @@ final class UniversalSync<DB extends GeneratedDatabase> {
 
   DateTime get _now => options.clock.now().toUtc();
 
+  /// Whether a `notSent` failure may be trusted as "provably never delivered".
+  ///
+  /// Only a transport that advertises
+  /// [SyncTransportCapabilities.deliveryCertainty] can make that promise. For
+  /// every other adapter the engine takes the conservative `maybeApplied`
+  /// path, because a misreported `notSent` can drop an update.
+  bool get _honorsDeliveryCertainty => transport.capabilities.deliveryCertainty;
+
   // ── Public surface ────────────────────────────────────────────────────────
 
   final StreamController<SyncEvent> _events = StreamController<SyncEvent>.broadcast();
@@ -180,6 +188,22 @@ final class UniversalSync<DB extends GeneratedDatabase> {
         while (hasMore) {
           if (cancel?.isCancelled ?? false) break;
 
+          // A cursor restored from the journal must be one the adapter can
+          // serve. Sending it anyway would silently corrupt the pull position.
+          if (cursor != null && !_supportsCursor(cursor)) {
+            _emit(
+              TransportContractViolation(
+                at: _now,
+                message: _unsupportedCursorMessage(
+                  adapter.ref.table,
+                  cursor,
+                  stored: true,
+                ),
+              ),
+            );
+            break;
+          }
+
           final PullPage page;
           try {
             page = await transport.pull(
@@ -208,6 +232,25 @@ final class UniversalSync<DB extends GeneratedDatabase> {
                 message:
                     'hasMore is true but nextCursor is null for '
                     '${adapter.ref.table}',
+              ),
+            );
+            break;
+          }
+
+          // A cursor the engine cannot hand back on the next request must not
+          // be persisted, or the pull position would be silently corrupted.
+          // Stop before applying this page: the previous cursor still points
+          // at it, so a fixed adapter resumes exactly here.
+          final next = page.nextCursor;
+          if (next != null && !_supportsCursor(next)) {
+            _emit(
+              TransportContractViolation(
+                at: _now,
+                message: _unsupportedCursorMessage(
+                  adapter.ref.table,
+                  next,
+                  stored: false,
+                ),
               ),
             );
             break;
@@ -330,7 +373,7 @@ final class UniversalSync<DB extends GeneratedDatabase> {
               await adapter.deleteByParts(db, parts);
             }
 
-            await journal.setCursor(adapter.ref.table, page.nextCursor);
+            await journal.setCursor(adapter.ref.table, next);
           });
 
           pulled += pagePulled;
@@ -343,7 +386,7 @@ final class UniversalSync<DB extends GeneratedDatabase> {
             ),
           );
 
-          cursor = page.nextCursor;
+          cursor = next;
           hasMore = page.hasMore;
         }
       }
@@ -542,7 +585,9 @@ final class UniversalSync<DB extends GeneratedDatabase> {
               final error = thrown is SyncFailure ? thrown : TransientFailure(thrown.toString());
               final next = _retryAt(chunk.first, error);
               final notSent =
-                  error.certainty == DeliveryCertainty.notSent && (error is TransientFailure || error is RateLimited);
+                  _honorsDeliveryCertainty &&
+                  error.certainty == DeliveryCertainty.notSent &&
+                  (error is TransientFailure || error is RateLimited);
               await db.transaction(() async {
                 for (final entry in chunk) {
                   if (notSent) {
@@ -783,7 +828,7 @@ final class UniversalSync<DB extends GeneratedDatabase> {
               );
             } else if (failure is TransientFailure || failure is RateLimited) {
               final next = _retryAt(entry, failure);
-              if (failure.certainty == DeliveryCertainty.notSent) {
+              if (_honorsDeliveryCertainty && failure.certainty == DeliveryCertainty.notSent) {
                 final newer = await journal.releaseNotSent(
                   entry,
                   failure,
@@ -983,6 +1028,30 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   DateTime _retryAt(OutboxEntry entry, SyncFailure failure) {
     final delay = failure.retryAfter ?? options.backoff.delayFor(entry.failures);
     return _now.add(delay);
+  }
+
+  // ── Cursor capability checks ──────────────────────────────────────────────
+
+  /// Maps a cursor to the capability kind an adapter must advertise.
+  static CursorKind _cursorKindOf(SyncCursor cursor) => switch (cursor) {
+    OpaqueCursor() => CursorKind.opaque,
+    KeysetCursor() => CursorKind.keyset,
+  };
+
+  /// Whether [transport] advertises support for [cursor]'s kind.
+  bool _supportsCursor(SyncCursor cursor) => transport.capabilities.cursors.contains(_cursorKindOf(cursor));
+
+  String _unsupportedCursorMessage(
+    String entity,
+    SyncCursor cursor, {
+    required bool stored,
+  }) {
+    final kind = _cursorKindOf(cursor);
+    final advertised = transport.capabilities.cursors.map((k) => k.name).toList()..sort();
+    final source = stored ? 'a stored journal cursor' : 'PullPage.nextCursor';
+    return '$source for $entity is a ${kind.name} cursor, but the transport '
+        'does not advertise CursorKind.${kind.name} (advertised: '
+        '${advertised.isEmpty ? 'none' : advertised.join(', ')}).';
   }
 
   // ── Lifecycle helpers ─────────────────────────────────────────────────────
