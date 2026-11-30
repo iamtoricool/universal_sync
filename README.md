@@ -11,6 +11,7 @@ Managed with **Dart workspaces** (`pubspec.yaml` → `workspace`), not Melos.
 |---|---|
 | [`packages/universal_sync`](packages/universal_sync) | Runtime: contracts, schema, journal, engine, typed facade, testing utilities |
 | [`packages/universal_sync_builder`](packages/universal_sync_builder) | `build_runner` generator for `@Syncable` / `@SyncDatabase` |
+| [`packages/universal_sync_conformance`](packages/universal_sync_conformance) | Executable `SyncTransport` conformance suite for adapter authors |
 
 The [`examples/drift_app`](examples/drift_app) workspace member is the
 end-to-end fixture: annotations in, generated `sync.tasks` API out, no
@@ -27,6 +28,7 @@ dart analyze --fatal-infos
 dart test                    # run inside a package, e.g.:
 (cd packages/universal_sync && dart test)
 (cd packages/universal_sync_builder && dart test)
+(cd packages/universal_sync_conformance && dart test)
 (cd examples/drift_app && dart run build_runner build && dart test)
 
 # Coverage gate (95% lines, generated code excluded)

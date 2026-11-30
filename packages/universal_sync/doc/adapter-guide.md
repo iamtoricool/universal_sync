@@ -100,19 +100,49 @@ final class MyBackendTransport extends SyncTransport {
 - `FakeTransport` — reference implementation and failure injection.
 - `SyncTestHarness` — Drift database + engine + fake server.
 
-Recommended adapter test matrix:
+Adapters should run the executable conformance suite from
+[`universal_sync_conformance`](../../universal_sync_conformance) instead of
+maintaining their own checklist:
 
-| Test | Expectation |
-|---|---|
-| duplicate `idempotencyKey` | second send acked, no duplicate row |
-| delete missing row | `applied` |
-| timeout/5xx | `maybeApplied` transient |
-| airplane mode | `notSent` (row stays coalescible) |
-| expired token | `AuthFailure` |
-| two pages, equal `updated_at` | no row skipped |
-| delete while paging | `deletedKeys` contains the key |
-| server-generated `updated_at` | returned through `serverRow` |
-| large batch | respects the engine's byte budget |
+```yaml
+dev_dependencies:
+  universal_sync_conformance: ^0.1.0
+```
+
+```dart
+// test/conformance_test.dart
+import 'package:universal_sync/universal_sync.dart';
+import 'package:universal_sync_conformance/universal_sync_conformance.dart';
+
+void main() {
+  runTransportContractSuite(
+    createTransport: MyBackendTransport.new,
+    entities: [
+      ConformanceEntity(
+        ref: SyncEntityRef(
+          table: 'tasks',
+          primaryKey: const ['id'],
+          updatedAtColumn: 'updated_at',
+          serverManagedColumns: const {'updated_at'},
+        ),
+        row: const {'id': 'placeholder', 'title': 'Write tests'},
+        delta: const {'title': 'Write conformance tests'},
+      ),
+    ],
+  );
+}
+```
+
+Each case runs on a fresh transport and asserts protocol semantics: ack
+completeness, idempotent upserts and deletes, delta merging, tombstones,
+full-row pages, cursor pagination, `serverRow` for server-managed columns,
+`pushMany`, and idempotent `close`. Capability-gated cases skip (with a
+readable reason) when the transport legitimately lacks a feature.
+
+Beyond the suite, verify delivery-certainty honesty by hand: a timeout or 5xx
+must map to `maybeApplied`, and `notSent` is only valid when the request
+provably never reached the backend. The suite covers the shape of failures, but
+only a test against your real client can prove the classification.
 
 ## Capability matrix
 

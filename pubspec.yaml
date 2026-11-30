@@ -8,6 +8,7 @@ environment:
 workspace:
   - packages/universal_sync
   - packages/universal_sync_builder
+  - packages/universal_sync_conformance
   - examples/drift_app
 
 dev_dependencies:

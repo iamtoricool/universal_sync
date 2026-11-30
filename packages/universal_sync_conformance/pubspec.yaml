@@ -1,0 +1,24 @@
+name: universal_sync_conformance
+description: >-
+  Executable conformance suite for universal_sync SyncTransport adapters.
+  Adapter authors run it in their own packages.
+version: 0.1.0
+repository: https://github.com/iamtoricool/universal_sync
+topics:
+  - sync
+  - offline-first
+  - drift
+  - conformance
+  - testing
+
+environment:
+  sdk: ^3.14.0
+
+resolution: workspace
+
+dependencies:
+  test: ^1.33.0
+  universal_sync: ^0.1.0
+
+dev_dependencies:
+  lints: ^6.0.0

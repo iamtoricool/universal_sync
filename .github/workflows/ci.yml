@@ -60,6 +60,10 @@ jobs:
         working-directory: packages/universal_sync_builder
         run: dart test
 
+      - name: Test transport conformance suite
+        working-directory: packages/universal_sync_conformance
+        run: dart test
+
       - name: Test generator integration
         working-directory: examples/drift_app
         run: dart test
