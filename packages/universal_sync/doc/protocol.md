@@ -110,5 +110,6 @@ an entity with server-managed columns on a transport without
 3. Keep a tombstone or change-log table so deletes and equal timestamps are
    representable.
 4. Honour the batch size and byte budget supplied by the engine.
-5. Run the conformance expectations in `lib/testing.dart` against your
+5. Run `runTransportContractSuite` from
+   [`universal_sync_conformance`](../../universal_sync_conformance) against your
    implementation.
