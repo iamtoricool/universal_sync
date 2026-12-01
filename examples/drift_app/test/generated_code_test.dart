@@ -40,8 +40,13 @@ void main() {
     // `weight` is integer().map(...) with an int row type; it must not
     // inherit SyncColumnKind.integer.
     expect(source, isNot(contains('db.activities.weight.name: SyncColumnKind')));
-    // Both are still mapped for encode/decode, so the columns are not dropped.
-    expect(source, contains("db.activities.slug.name: 'slug'"));
-    expect(source, contains("db.activities.weight.name: 'weight'"));
+    // `late final` fields induce synthetic getters. `mapped` would otherwise
+    // become integer and `state` (textEnum) would become text.
+    expect(source, isNot(contains('db.activities.mapped.name: SyncColumnKind')));
+    expect(source, isNot(contains('db.activities.state.name: SyncColumnKind')));
+    // All are still mapped for encode/decode, so the columns are not dropped.
+    for (final column in ['slug', 'weight', 'mapped', 'state']) {
+      expect(source, contains("db.activities.$column.name: '$column'"));
+    }
   });
 }

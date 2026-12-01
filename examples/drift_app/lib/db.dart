@@ -34,11 +34,16 @@ class Notes extends Table {
 /// Drift's own `@DataClassName` must win over the generator's pluralizer:
 /// `Activities` would otherwise become `Activitie`.
 ///
-/// It also carries two `.map(...)` converter columns whose *row* types are
-/// plain `String` and `int`. The generator must not emit a wire kind for
-/// either, because the converter — not the row type — decides the wire shape.
-/// Drift erases the converter from the declared type (`text().map(...)()` is a
-/// plain `Column<String>`), so both are detected from the resolved getter AST.
+/// It also carries converter and enum columns whose *row* types are plain
+/// `String`/`int`. The generator must not emit a wire kind for any of them,
+/// because the converter (or the enum encoding) — not the row type — decides
+/// the wire shape.
+///
+/// Both declaration styles are covered, since drift accepts both:
+/// * expression getters (`TextColumn get slug => text().map(...)()`), where
+///   drift erases the converter from the declared type; and
+/// * `late final` fields, where the field induces a synthetic getter and only
+///   the *variable* declaration resolves to an AST node.
 @DataClassName('Activity', companion: 'ActivityCompanion')
 @Syncable(key: #id)
 class Activities extends Table {
@@ -47,6 +52,11 @@ class Activities extends Table {
   TextColumn get slug => text().map(const _SlugConverter())();
 
   IntColumn get weight => integer().map(const _WeightConverter())();
+
+  // `late final` field form: drift's own tests use this style. Both must stay
+  // unkinded even though their row types are int and String.
+  late final IntColumn mapped = integer().map(const _WeightConverter())();
+  late final TextColumn state = textEnum<ActivityState>()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -63,6 +73,10 @@ final class _SlugConverter extends TypeConverter<String, String> {
   @override
   String toSql(String value) => value.trim().toLowerCase();
 }
+
+/// Enum stored as its name; like a converter, its wire shape is not the row
+/// type, so it must stay unkinded.
+enum ActivityState { draft, published }
 
 /// Row type `int`, SQL type `int`, but scaled on the way in and out. It must
 /// stay unkinded even though `int` would otherwise map to

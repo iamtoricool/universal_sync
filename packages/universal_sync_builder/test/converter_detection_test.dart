@@ -35,6 +35,19 @@ void main() {
     expect(found, isNot(contains(('Items', 'id'))));
     expect(found, isNot(contains(('Items', 'plain'))));
   });
+
+  test('detects late final field-declared converters and enums', () async {
+    // A `late final` column induces a synthetic getter whose fragment resolves
+    // to no AST node; only the inducing variable does. Without that fallback
+    // these columns silently keep their row-type kind.
+    final found = await detect(_lateFinal);
+
+    expect(found, contains(('Items', 'fieldMapped')));
+    expect(found, contains(('Items', 'fieldEnum')));
+
+    // The plain `late final` column still keeps its row-type kind.
+    expect(found, isNot(contains(('Items', 'fieldPlain'))));
+  });
 }
 
 const _tables = '''
@@ -84,5 +97,43 @@ final class _Weigh extends TypeConverter<int, int> {
   int fromSql(int f) => f;
   @override
   int toSql(int v) => v;
+}
+''';
+
+const _lateFinal = '''
+import 'package:drift/drift.dart';
+
+enum Status { open, done }
+
+class Items extends Table {
+  TextColumn get id => text()();
+
+  // Row type int, converter owns the wire shape.
+  late final IntColumn fieldMapped = integer().map(const _Weigh())();
+
+  // Enum stored by name; the enum encoding owns the wire shape.
+  late final TextColumn fieldEnum = textEnum<Status>()();
+
+  late final IntColumn fieldPlain = integer()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+final class _Weigh extends TypeConverter<int, int> {
+  const _Weigh();
+  @override
+  int fromSql(int f) => f;
+  @override
+  int toSql(int v) => v;
+}
+
+@DriftDatabase(tables: [Items])
+class Db extends GeneratedDatabase {
+  Db(super.executor);
+  @override
+  Iterable<TableInfo<Table, dynamic>> get allTables => const [];
+  @override
+  int get schemaVersion => 1;
 }
 ''';

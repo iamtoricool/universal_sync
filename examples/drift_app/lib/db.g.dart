@@ -573,7 +573,30 @@ class $ActivitiesTable extends Activities with TableInfo<$ActivitiesTable, Activ
     requiredDuringInsert: true,
   ).withConverter<int>($ActivitiesTable.$converterweight);
   @override
-  List<GeneratedColumn> get $columns => [id, label, slug, weight];
+  late final GeneratedColumnWithTypeConverter<int, int> mapped = GeneratedColumn<int>(
+    'mapped',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  ).withConverter<int>($ActivitiesTable.$convertermapped);
+  @override
+  late final GeneratedColumnWithTypeConverter<ActivityState, String> state = GeneratedColumn<String>(
+    'state',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  ).withConverter<ActivityState>($ActivitiesTable.$converterstate);
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    label,
+    slug,
+    weight,
+    mapped,
+    state,
+  ];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -628,6 +651,18 @@ class $ActivitiesTable extends Activities with TableInfo<$ActivitiesTable, Activ
           data['${effectivePrefix}weight'],
         )!,
       ),
+      mapped: $ActivitiesTable.$convertermapped.fromSql(
+        attachedDatabase.typeMapping.read(
+          DriftSqlType.int,
+          data['${effectivePrefix}mapped'],
+        )!,
+      ),
+      state: $ActivitiesTable.$converterstate.fromSql(
+        attachedDatabase.typeMapping.read(
+          DriftSqlType.string,
+          data['${effectivePrefix}state'],
+        )!,
+      ),
     );
   }
 
@@ -638,6 +673,10 @@ class $ActivitiesTable extends Activities with TableInfo<$ActivitiesTable, Activ
 
   static TypeConverter<String, String> $converterslug = const _SlugConverter();
   static TypeConverter<int, int> $converterweight = const _WeightConverter();
+  static TypeConverter<int, int> $convertermapped = const _WeightConverter();
+  static JsonTypeConverter2<ActivityState, String, String> $converterstate = const EnumNameConverter<ActivityState>(
+    ActivityState.values,
+  );
 }
 
 class Activity extends DataClass implements Insertable<Activity> {
@@ -645,11 +684,15 @@ class Activity extends DataClass implements Insertable<Activity> {
   final String label;
   final String slug;
   final int weight;
+  final int mapped;
+  final ActivityState state;
   const Activity({
     required this.id,
     required this.label,
     required this.slug,
     required this.weight,
+    required this.mapped,
+    required this.state,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -666,6 +709,16 @@ class Activity extends DataClass implements Insertable<Activity> {
         $ActivitiesTable.$converterweight.toSql(weight),
       );
     }
+    {
+      map['mapped'] = Variable<int>(
+        $ActivitiesTable.$convertermapped.toSql(mapped),
+      );
+    }
+    {
+      map['state'] = Variable<String>(
+        $ActivitiesTable.$converterstate.toSql(state),
+      );
+    }
     return map;
   }
 
@@ -675,6 +728,8 @@ class Activity extends DataClass implements Insertable<Activity> {
       label: Value(label),
       slug: Value(slug),
       weight: Value(weight),
+      mapped: Value(mapped),
+      state: Value(state),
     );
   }
 
@@ -688,6 +743,10 @@ class Activity extends DataClass implements Insertable<Activity> {
       label: serializer.fromJson<String>(json['label']),
       slug: serializer.fromJson<String>(json['slug']),
       weight: serializer.fromJson<int>(json['weight']),
+      mapped: serializer.fromJson<int>(json['mapped']),
+      state: $ActivitiesTable.$converterstate.fromJson(
+        serializer.fromJson<String>(json['state']),
+      ),
     );
   }
   @override
@@ -698,14 +757,27 @@ class Activity extends DataClass implements Insertable<Activity> {
       'label': serializer.toJson<String>(label),
       'slug': serializer.toJson<String>(slug),
       'weight': serializer.toJson<int>(weight),
+      'mapped': serializer.toJson<int>(mapped),
+      'state': serializer.toJson<String>(
+        $ActivitiesTable.$converterstate.toJson(state),
+      ),
     };
   }
 
-  Activity copyWith({String? id, String? label, String? slug, int? weight}) => Activity(
+  Activity copyWith({
+    String? id,
+    String? label,
+    String? slug,
+    int? weight,
+    int? mapped,
+    ActivityState? state,
+  }) => Activity(
     id: id ?? this.id,
     label: label ?? this.label,
     slug: slug ?? this.slug,
     weight: weight ?? this.weight,
+    mapped: mapped ?? this.mapped,
+    state: state ?? this.state,
   );
   Activity copyWithCompanion(ActivityCompanion data) {
     return Activity(
@@ -713,6 +785,8 @@ class Activity extends DataClass implements Insertable<Activity> {
       label: data.label.present ? data.label.value : this.label,
       slug: data.slug.present ? data.slug.value : this.slug,
       weight: data.weight.present ? data.weight.value : this.weight,
+      mapped: data.mapped.present ? data.mapped.value : this.mapped,
+      state: data.state.present ? data.state.value : this.state,
     );
   }
 
@@ -722,13 +796,15 @@ class Activity extends DataClass implements Insertable<Activity> {
           ..write('id: $id, ')
           ..write('label: $label, ')
           ..write('slug: $slug, ')
-          ..write('weight: $weight')
+          ..write('weight: $weight, ')
+          ..write('mapped: $mapped, ')
+          ..write('state: $state')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(id, label, slug, weight);
+  int get hashCode => Object.hash(id, label, slug, weight, mapped, state);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -736,7 +812,9 @@ class Activity extends DataClass implements Insertable<Activity> {
           other.id == this.id &&
           other.label == this.label &&
           other.slug == this.slug &&
-          other.weight == this.weight);
+          other.weight == this.weight &&
+          other.mapped == this.mapped &&
+          other.state == this.state);
 }
 
 class ActivityCompanion extends UpdateCompanion<Activity> {
@@ -744,12 +822,16 @@ class ActivityCompanion extends UpdateCompanion<Activity> {
   final Value<String> label;
   final Value<String> slug;
   final Value<int> weight;
+  final Value<int> mapped;
+  final Value<ActivityState> state;
   final Value<int> rowid;
   const ActivityCompanion({
     this.id = const Value.absent(),
     this.label = const Value.absent(),
     this.slug = const Value.absent(),
     this.weight = const Value.absent(),
+    this.mapped = const Value.absent(),
+    this.state = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   ActivityCompanion.insert({
@@ -757,16 +839,22 @@ class ActivityCompanion extends UpdateCompanion<Activity> {
     required String label,
     required String slug,
     required int weight,
+    required int mapped,
+    required ActivityState state,
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        label = Value(label),
        slug = Value(slug),
-       weight = Value(weight);
+       weight = Value(weight),
+       mapped = Value(mapped),
+       state = Value(state);
   static Insertable<Activity> custom({
     Expression<String>? id,
     Expression<String>? label,
     Expression<String>? slug,
     Expression<int>? weight,
+    Expression<int>? mapped,
+    Expression<String>? state,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -774,6 +862,8 @@ class ActivityCompanion extends UpdateCompanion<Activity> {
       if (label != null) 'label': label,
       if (slug != null) 'slug': slug,
       if (weight != null) 'weight': weight,
+      if (mapped != null) 'mapped': mapped,
+      if (state != null) 'state': state,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -783,6 +873,8 @@ class ActivityCompanion extends UpdateCompanion<Activity> {
     Value<String>? label,
     Value<String>? slug,
     Value<int>? weight,
+    Value<int>? mapped,
+    Value<ActivityState>? state,
     Value<int>? rowid,
   }) {
     return ActivityCompanion(
@@ -790,6 +882,8 @@ class ActivityCompanion extends UpdateCompanion<Activity> {
       label: label ?? this.label,
       slug: slug ?? this.slug,
       weight: weight ?? this.weight,
+      mapped: mapped ?? this.mapped,
+      state: state ?? this.state,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -813,6 +907,16 @@ class ActivityCompanion extends UpdateCompanion<Activity> {
         $ActivitiesTable.$converterweight.toSql(weight.value),
       );
     }
+    if (mapped.present) {
+      map['mapped'] = Variable<int>(
+        $ActivitiesTable.$convertermapped.toSql(mapped.value),
+      );
+    }
+    if (state.present) {
+      map['state'] = Variable<String>(
+        $ActivitiesTable.$converterstate.toSql(state.value),
+      );
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -826,6 +930,8 @@ class ActivityCompanion extends UpdateCompanion<Activity> {
           ..write('label: $label, ')
           ..write('slug: $slug, ')
           ..write('weight: $weight, ')
+          ..write('mapped: $mapped, ')
+          ..write('state: $state, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1165,6 +1271,8 @@ typedef $$ActivitiesTableCreateCompanionBuilder = ActivityCompanion Function({
   required String label,
   required String slug,
   required int weight,
+  required int mapped,
+  required ActivityState state,
   Value<int> rowid,
 });
 typedef $$ActivitiesTableUpdateCompanionBuilder = ActivityCompanion Function({
@@ -1172,6 +1280,8 @@ typedef $$ActivitiesTableUpdateCompanionBuilder = ActivityCompanion Function({
   Value<String> label,
   Value<String> slug,
   Value<int> weight,
+  Value<int> mapped,
+  Value<ActivityState> state,
   Value<int> rowid,
 });
 
@@ -1200,6 +1310,16 @@ class $$ActivitiesTableFilterComposer extends Composer<_$AppDatabase, $Activitie
 
   ColumnWithTypeConverterFilters<int, int, int> get weight => $composableBuilder(
     column: $table.weight,
+    builder: (column) => ColumnWithTypeConverterFilters(column),
+  );
+
+  ColumnWithTypeConverterFilters<int, int, int> get mapped => $composableBuilder(
+    column: $table.mapped,
+    builder: (column) => ColumnWithTypeConverterFilters(column),
+  );
+
+  ColumnWithTypeConverterFilters<ActivityState, ActivityState, String> get state => $composableBuilder(
+    column: $table.state,
     builder: (column) => ColumnWithTypeConverterFilters(column),
   );
 }
@@ -1231,6 +1351,16 @@ class $$ActivitiesTableOrderingComposer extends Composer<_$AppDatabase, $Activit
     column: $table.weight,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<int> get mapped => $composableBuilder(
+    column: $table.mapped,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get state => $composableBuilder(
+    column: $table.state,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$ActivitiesTableAnnotationComposer extends Composer<_$AppDatabase, $ActivitiesTable> {
@@ -1250,6 +1380,12 @@ class $$ActivitiesTableAnnotationComposer extends Composer<_$AppDatabase, $Activ
 
   GeneratedColumnWithTypeConverter<int, int> get weight =>
       $composableBuilder(column: $table.weight, builder: (column) => column);
+
+  GeneratedColumnWithTypeConverter<int, int> get mapped =>
+      $composableBuilder(column: $table.mapped, builder: (column) => column);
+
+  GeneratedColumnWithTypeConverter<ActivityState, String> get state =>
+      $composableBuilder(column: $table.state, builder: (column) => column);
 }
 
 class $$ActivitiesTableTableManager
@@ -1281,12 +1417,16 @@ class $$ActivitiesTableTableManager
                 Value<String> label = const Value.absent(),
                 Value<String> slug = const Value.absent(),
                 Value<int> weight = const Value.absent(),
+                Value<int> mapped = const Value.absent(),
+                Value<ActivityState> state = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => ActivityCompanion(
                 id: id,
                 label: label,
                 slug: slug,
                 weight: weight,
+                mapped: mapped,
+                state: state,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -1295,12 +1435,16 @@ class $$ActivitiesTableTableManager
                 required String label,
                 required String slug,
                 required int weight,
+                required int mapped,
+                required ActivityState state,
                 Value<int> rowid = const Value.absent(),
               }) => ActivityCompanion.insert(
                 id: id,
                 label: label,
                 slug: slug,
                 weight: weight,
+                mapped: mapped,
+                state: state,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

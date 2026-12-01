@@ -93,20 +93,25 @@ void main() {
       'note_body': SyncColumnKind.text,
     });
 
-    // Converter columns carry no kind, whichever way the converter was
-    // attached: the row type is plain String/int, but the converter — not the
-    // row type — decides the wire shape.
+    // Converter/enum columns carry no kind, whichever way they were declared:
+    // the row type is plain String/int, but the converter (or enum encoding) —
+    // not the row type — decides the wire shape.
     final activities = entities.firstWhere((e) => e.ref.table == 'activities');
     expect(activities.ref.columns, {
       'id': SyncColumnKind.text,
       'label': SyncColumnKind.text,
     });
-    // `slug` uses text().map(...) (detected from the getter AST).
+    // Expression getters: text().map(...) and integer().map(...).
     expect(activities.ref.columns.containsKey('slug'), isFalse);
-    // `weight` is integer().map(...): an `int` row type that would otherwise
-    // map to SyncColumnKind.integer.
     expect(activities.ref.columns.containsKey('weight'), isFalse);
-    // Both are still real columns the adapter reads and writes.
-    expect(activities.expectedColumns, containsAll(['slug', 'weight']));
+    // `late final` fields, which induce synthetic getters. `mapped` would
+    // otherwise map to integer and `state` (a textEnum) to text.
+    expect(activities.ref.columns.containsKey('mapped'), isFalse);
+    expect(activities.ref.columns.containsKey('state'), isFalse);
+    // All are still real columns the adapter reads and writes.
+    expect(
+      activities.expectedColumns,
+      containsAll(['slug', 'weight', 'mapped', 'state']),
+    );
   });
 }

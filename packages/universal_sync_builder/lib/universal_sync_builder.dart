@@ -613,7 +613,13 @@ Future<Set<(String, String)>> converterColumns(
           found.add((tableName, name));
           continue;
         }
-        final node = await resolver.astNodeFor(getter.firstFragment, resolve: true);
+        // A `late final` field induces a synthetic getter, and only the
+        // *variable* declaration resolves to an AST node — the getter's own
+        // fragment is synthetic and yields null. Try the getter first (explicit
+        // expression getters) and fall back to the inducing variable.
+        final node =
+            await resolver.astNodeFor(getter.firstFragment, resolve: true) ??
+            await resolver.astNodeFor(getter.variable.firstFragment, resolve: true);
         if (node == null) continue;
         final visitor = _ConverterCallVisitor();
         node.accept(visitor);
