@@ -42,11 +42,14 @@ void main() {
     // these columns silently keep their row-type kind.
     final found = await detect(_lateFinal);
 
+    // All three converter shapes, declared as `late final` fields.
     expect(found, contains(('Items', 'fieldMapped')));
+    expect(found, contains(('Items', 'fieldConverted')));
     expect(found, contains(('Items', 'fieldEnum')));
 
-    // The plain `late final` column still keeps its row-type kind.
+    // Plain `late final` columns still keep their row-type kind.
     expect(found, isNot(contains(('Items', 'fieldPlain'))));
+    expect(found, isNot(contains(('Items', 'fieldText'))));
   });
 }
 
@@ -111,10 +114,22 @@ class Items extends Table {
   // Row type int, converter owns the wire shape.
   late final IntColumn fieldMapped = integer().map(const _Weigh())();
 
+  // Row type int, converter owns the wire shape (withConverter form).
+  late final GeneratedColumnWithTypeConverter<int, int> fieldConverted =
+      GeneratedColumn<int>(
+        'fieldConverted',
+        'items',
+        false,
+        type: DriftSqlType.int,
+        requiredDuringInsert: true,
+      ).withConverter<int>(const _Weigh());
+
   // Enum stored by name; the enum encoding owns the wire shape.
   late final TextColumn fieldEnum = textEnum<Status>()();
 
+  // Plain columns keep their row-type kind.
   late final IntColumn fieldPlain = integer()();
+  late final TextColumn fieldText = text()();
 
   @override
   Set<Column> get primaryKey => {id};
