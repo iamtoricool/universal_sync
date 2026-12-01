@@ -96,10 +96,12 @@ SyncEntity<Activities, Activity, String> activitiesSyncEntity(AppDatabase db) {
   final wireToDart = <String, String>{
     db.activities.id.name: 'id',
     db.activities.label.name: 'label',
+    db.activities.slug.name: 'slug',
   };
   final dartToWire = <String, String>{
     'id': db.activities.id.name,
     'label': db.activities.label.name,
+    'slug': db.activities.slug.name,
   };
 
   return SyncEntity<Activities, Activity, String>(

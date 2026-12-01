@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:analyzer/dart/ast/ast.dart';
+import 'package:analyzer/dart/ast/visitor.dart';
 import 'package:analyzer/dart/constant/value.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/type.dart';
@@ -30,10 +32,12 @@ final class SyncBuilder implements Builder {
     final databases = library.classes.where(_hasSyncDatabase).toList();
     if (databases.isEmpty) return;
 
+    final converterColumns = await _converterColumns(buildStep.resolver, databases);
+
     final imports = <String>{};
     final bodies = <String>[];
     for (final database in databases) {
-      final section = _DatabaseGenerator(library, database).generate();
+      final section = _DatabaseGenerator(library, database, converterColumns).generate();
       if (section == null) continue;
       imports.addAll(section.imports);
       bodies.add(section.body);
@@ -82,10 +86,14 @@ final class _Section {
 }
 
 final class _DatabaseGenerator {
-  _DatabaseGenerator(this.library, this.database);
+  _DatabaseGenerator(this.library, this.database, this.converterColumns);
 
   final LibraryElement library;
   final ClassElement database;
+
+  /// Column getters declared with a drift type converter, keyed by
+  /// `(tableName, columnName)`.
+  final Set<(String, String)> converterColumns;
 
   _Section? generate() {
     if (!database.metadata.annotations.any(_isDriftDatabase)) {
@@ -101,7 +109,14 @@ final class _DatabaseGenerator {
     for (final table in _tablesOf(database)) {
       final annotation = _annotation(table, 'Syncable', 'universal_sync');
       if (annotation == null) continue;
-      entities.add(_Entity.fromTable(table, annotation, prefix));
+      entities.add(
+        _Entity.fromTable(
+          table,
+          annotation,
+          prefix,
+          converterColumns: converterColumns,
+        ),
+      );
     }
     if (entities.isEmpty) return null;
 
@@ -192,8 +207,9 @@ final class _Entity {
   factory _Entity.fromTable(
     ClassElement table,
     ElementAnnotation annotation,
-    String prefix,
-  ) {
+    String prefix, {
+    Set<(String, String)> converterColumns = const {},
+  }) {
     final constant = annotation.computeConstantValue();
     final tableName = table.name!;
     // Drift's own `@DataClassName` wins: the generator emits code against the
@@ -233,7 +249,13 @@ final class _Entity {
           'SyncEntity.',
         );
       }
-      columns.add(_Column(dartName: getter.name!, type: columnType));
+      columns.add(
+        _Column(
+          dartName: getter.name!,
+          type: columnType,
+          isConverter: converterColumns.contains((tableName, getter.name!)),
+        ),
+      );
     }
     if (columns.isEmpty) {
       throw _SyncableError(tableName, 'no columns were discovered.');
@@ -414,28 +436,41 @@ final class _Entity {
 }
 
 final class _Column {
-  const _Column({required this.dartName, required this.type});
+  const _Column({
+    required this.dartName,
+    required this.type,
+    this.isConverter = false,
+  });
 
   final String dartName;
   final String type;
 
-  /// Wire kind emitted into `SyncEntityRef.columns`, or `null` when the type
+  /// True when the getter body applies a drift type converter
+  /// (`map(...)`/`textEnum(...)`/…). The conversion is invisible in [type]
+  /// because drift erases it, so this is detected from the resolved AST.
+  final bool isConverter;
+
+  /// Wire kind emitted into `SyncEntityRef.columns`, or `null` when the column
   /// has no v1 kind.
   ///
   /// The generator deliberately does not import `package:universal_sync`
   /// (it is only a dev dependency), so this returns the `SyncColumnKind` case
   /// name and the emitted code spells `SyncColumnKind.<name>`. Only the five
   /// types the generator supports in v1 map to a kind. Blob columns already
-  /// fail with a diagnostic; enum/converter columns and other unsupported
-  /// types carry no kind rather than guessing a wire shape.
-  String? get wireKind => switch (type) {
-    'String' => 'text',
-    'int' => 'integer',
-    'double' => 'real',
-    'bool' => 'boolean',
-    'DateTime' => 'dateTime',
-    _ => null,
-  };
+  /// fail with a diagnostic; enum columns and any converter column carry no
+  /// kind rather than guessing a wire shape — a converter's Dart row type says
+  /// nothing about how it serialises.
+  String? get wireKind {
+    if (isConverter) return null;
+    return switch (type) {
+      'String' => 'text',
+      'int' => 'integer',
+      'double' => 'real',
+      'bool' => 'boolean',
+      'DateTime' => 'dateTime',
+      _ => null,
+    };
+  }
 }
 
 final class _SyncableError implements Exception {
@@ -540,6 +575,65 @@ String? _rowTypeOf(DartType type) {
   }
   if (type.typeArguments.isEmpty) return null;
   return type.typeArguments.first.getDisplayString();
+}
+
+/// Finds column getters declared with a drift type converter.
+///
+/// Drift's builder DSL erases converters from the declared type:
+/// `text().map(conv)()` has the static type `Column<String>`, exactly like a
+/// plain `TextColumn`. The conversion is only visible in the getter body, so
+/// the resolved AST is the only reliable signal. Anything the analyzer cannot
+/// resolve is treated as converter-free, which matches the previous behaviour.
+Future<Set<(String, String)>> _converterColumns(
+  Resolver resolver,
+  List<ClassElement> databases,
+) async {
+  final found = <(String, String)>{};
+  for (final database in databases) {
+    for (final table in _tablesOf(database)) {
+      final tableName = table.name;
+      if (tableName == null) continue;
+      for (final getter in table.getters) {
+        final name = getter.name;
+        if (name == null || getter.isStatic) continue;
+        if (!_isDriftColumn(getter.returnType)) continue;
+        final fragment = getter.firstFragment;
+        final node = await resolver.astNodeFor(fragment, resolve: true);
+        if (node == null) continue;
+        final visitor = _ConverterCallVisitor();
+        node.accept(visitor);
+        if (visitor.found) found.add((tableName, name));
+      }
+    }
+  }
+  return found;
+}
+
+/// Detects drift's `map(TypeConverter…)`, `textEnum…`, `intEnum…` and
+/// `withConverter` calls in a column getter body.
+final class _ConverterCallVisitor extends RecursiveAstVisitor<void> {
+  static const _converterMethods = {'map', 'withConverter', 'textEnum', 'intEnum'};
+
+  bool found = false;
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    final name = node.methodName.name;
+    if (_converterMethods.contains(name) && _targetsDriftDsl(node)) {
+      found = true;
+    }
+    super.visitMethodInvocation(node);
+  }
+
+  /// Guards against a user-defined `map`/`withConverter` on an unrelated
+  /// receiver: drift's builders are the only types that declare these.
+  bool _targetsDriftDsl(MethodInvocation node) {
+    final element = node.methodName.element;
+    if (element == null) return false;
+    final library = element.library;
+    if (library == null) return false;
+    return library.uri.toString().startsWith('package:drift/');
+  }
 }
 
 String _dataClassName(String tableName) {

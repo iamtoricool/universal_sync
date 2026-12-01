@@ -33,14 +33,33 @@ class Notes extends Table {
 
 /// Drift's own `@DataClassName` must win over the generator's pluralizer:
 /// `Activities` would otherwise become `Activitie`.
+///
+/// It also carries a `.map()` converter column whose *row* type is `String`:
+/// the generator must not emit a wire kind for it, because the converter — not
+/// the row type — decides the wire shape. Drift erases the converter from the
+/// declared type (`text().map(...)()` is a plain `Column<String>`), so the
+/// generator detects it from the resolved getter AST instead.
 @DataClassName('Activity', companion: 'ActivityCompanion')
 @Syncable(key: #id)
 class Activities extends Table {
   TextColumn get id => text()();
   TextColumn get label => text()();
+  TextColumn get slug => text().map(const _SlugConverter())();
 
   @override
   Set<Column> get primaryKey => {id};
+}
+
+/// Row type `String`, SQL type `String`, but opaquely transformed — the
+/// generator cannot see through the converter and must leave it unkinded.
+final class _SlugConverter extends TypeConverter<String, String> {
+  const _SlugConverter();
+
+  @override
+  String fromSql(String fromDb) => fromDb;
+
+  @override
+  String toSql(String value) => value.trim().toLowerCase();
 }
 
 @SyncDatabase()

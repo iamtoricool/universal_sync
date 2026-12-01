@@ -31,4 +31,13 @@ void main() {
     expect(source, contains('db.tasks.done.name: SyncColumnKind.boolean'));
     expect(source, contains('db.tasks.updatedAt.name: SyncColumnKind.dateTime'));
   });
+
+  test('converter columns are never assigned a wire kind', () {
+    final source = File('lib/db.usync.dart').readAsStringSync();
+    // `slug` is a type-converted column whose row type is String; the
+    // generator cannot see the converter, so it must stay unkinded.
+    expect(source, isNot(contains('db.activities.slug.name: SyncColumnKind')));
+    // It is still mapped for encode/decode, so the column is not dropped.
+    expect(source, contains("db.activities.slug.name: 'slug'"));
+  });
 }

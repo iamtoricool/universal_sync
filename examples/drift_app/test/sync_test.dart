@@ -92,5 +92,16 @@ void main() {
       'id': SyncColumnKind.integer,
       'note_body': SyncColumnKind.text,
     });
+
+    // Converter columns carry no kind: the row type is `String`, but the
+    // converter — not the row type — decides the wire shape.
+    final activities = entities.firstWhere((e) => e.ref.table == 'activities');
+    expect(activities.ref.columns, {
+      'id': SyncColumnKind.text,
+      'label': SyncColumnKind.text,
+    });
+    expect(activities.ref.columns.containsKey('slug'), isFalse);
+    // It is still a real column the adapter reads and writes.
+    expect(activities.expectedColumns, contains('slug'));
   });
 }
