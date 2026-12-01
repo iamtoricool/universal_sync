@@ -93,15 +93,20 @@ void main() {
       'note_body': SyncColumnKind.text,
     });
 
-    // Converter columns carry no kind: the row type is `String`, but the
-    // converter — not the row type — decides the wire shape.
+    // Converter columns carry no kind, whichever way the converter was
+    // attached: the row type is plain String/int, but the converter — not the
+    // row type — decides the wire shape.
     final activities = entities.firstWhere((e) => e.ref.table == 'activities');
     expect(activities.ref.columns, {
       'id': SyncColumnKind.text,
       'label': SyncColumnKind.text,
     });
+    // `slug` uses text().map(...) (detected from the getter AST).
     expect(activities.ref.columns.containsKey('slug'), isFalse);
-    // It is still a real column the adapter reads and writes.
-    expect(activities.expectedColumns, contains('slug'));
+    // `weight` is integer().map(...): an `int` row type that would otherwise
+    // map to SyncColumnKind.integer.
+    expect(activities.ref.columns.containsKey('weight'), isFalse);
+    // Both are still real columns the adapter reads and writes.
+    expect(activities.expectedColumns, containsAll(['slug', 'weight']));
   });
 }

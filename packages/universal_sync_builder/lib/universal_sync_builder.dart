@@ -579,11 +579,18 @@ String? _rowTypeOf(DartType type) {
 
 /// Finds column getters declared with a drift type converter.
 ///
-/// Drift's builder DSL erases converters from the declared type:
-/// `text().map(conv)()` has the static type `Column<String>`, exactly like a
-/// plain `TextColumn`. The conversion is only visible in the getter body, so
-/// the resolved AST is the only reliable signal. Anything the analyzer cannot
-/// resolve is treated as converter-free, which matches the previous behaviour.
+/// Two shapes need covering, because drift exposes two ways to attach one:
+///
+/// * Expression getters (`TextColumn get slug => text().map(conv)()`). Drift
+///   erases the converter from the declared type here — the getter reports
+///   `Column<String>`, exactly like a plain `TextColumn` — so the body is the
+///   only signal and it is read from the resolved AST.
+/// * Field-declared columns, e.g. a `GeneratedColumnWithTypeConverter` created
+///   from `GeneratedColumn(...).withConverter(...)`. These are fields, not
+///   methods, so there is no AST node to walk; the declared type names the
+///   converter explicitly and is used directly.
+///
+/// Anything that matches neither shape is treated as converter-free.
 Future<Set<(String, String)>> _converterColumns(
   Resolver resolver,
   List<ClassElement> databases,
@@ -597,8 +604,13 @@ Future<Set<(String, String)>> _converterColumns(
         final name = getter.name;
         if (name == null || getter.isStatic) continue;
         if (!_isDriftColumn(getter.returnType)) continue;
-        final fragment = getter.firstFragment;
-        final node = await resolver.astNodeFor(fragment, resolve: true);
+        // Field-declared converters are visible in the declared type; there is
+        // no getter body to inspect.
+        if (_isConverterType(getter.returnType)) {
+          found.add((tableName, name));
+          continue;
+        }
+        final node = await resolver.astNodeFor(getter.firstFragment, resolve: true);
         if (node == null) continue;
         final visitor = _ConverterCallVisitor();
         node.accept(visitor);
@@ -609,8 +621,19 @@ Future<Set<(String, String)>> _converterColumns(
   return found;
 }
 
-/// Detects drift's `map(TypeConverter…)`, `textEnum…`, `intEnum…` and
-/// `withConverter` calls in a column getter body.
+/// Whether [type] is drift's `GeneratedColumnWithTypeConverter<D, S>`, which
+/// only field-declared converter columns use.
+bool _isConverterType(DartType type) {
+  if (type is! InterfaceType) return false;
+  final element = type.element;
+  if (!element.library.uri.toString().startsWith('package:drift/')) {
+    return false;
+  }
+  return element.displayName == 'GeneratedColumnWithTypeConverter';
+}
+
+/// Detects drift converter plumbing in an expression-style column getter:
+/// `map(TypeConverter…)`, `textEnum…`, `intEnum…` and `withConverter`.
 final class _ConverterCallVisitor extends RecursiveAstVisitor<void> {
   static const _converterMethods = {'map', 'withConverter', 'textEnum', 'intEnum'};
 
@@ -627,12 +650,18 @@ final class _ConverterCallVisitor extends RecursiveAstVisitor<void> {
 
   /// Guards against a user-defined `map`/`withConverter` on an unrelated
   /// receiver: drift's builders are the only types that declare these.
+  ///
+  /// Not every drift method resolves to an element (`withConverter` in
+  /// particular can come back unresolved), so fall back to the receiver's
+  /// static type when the element is missing.
   bool _targetsDriftDsl(MethodInvocation node) {
-    final element = node.methodName.element;
-    if (element == null) return false;
-    final library = element.library;
-    if (library == null) return false;
-    return library.uri.toString().startsWith('package:drift/');
+    final library = node.methodName.element?.library;
+    if (library != null) {
+      return library.uri.toString().startsWith('package:drift/');
+    }
+    final receiverType = node.realTarget?.staticType;
+    if (receiverType is! InterfaceType) return false;
+    return receiverType.element.library.uri.toString().startsWith('package:drift/');
   }
 }
 

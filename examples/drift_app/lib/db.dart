@@ -34,17 +34,19 @@ class Notes extends Table {
 /// Drift's own `@DataClassName` must win over the generator's pluralizer:
 /// `Activities` would otherwise become `Activitie`.
 ///
-/// It also carries a `.map()` converter column whose *row* type is `String`:
-/// the generator must not emit a wire kind for it, because the converter — not
-/// the row type — decides the wire shape. Drift erases the converter from the
-/// declared type (`text().map(...)()` is a plain `Column<String>`), so the
-/// generator detects it from the resolved getter AST instead.
+/// It also carries two `.map(...)` converter columns whose *row* types are
+/// plain `String` and `int`. The generator must not emit a wire kind for
+/// either, because the converter — not the row type — decides the wire shape.
+/// Drift erases the converter from the declared type (`text().map(...)()` is a
+/// plain `Column<String>`), so both are detected from the resolved getter AST.
 @DataClassName('Activity', companion: 'ActivityCompanion')
 @Syncable(key: #id)
 class Activities extends Table {
   TextColumn get id => text()();
   TextColumn get label => text()();
   TextColumn get slug => text().map(const _SlugConverter())();
+
+  IntColumn get weight => integer().map(const _WeightConverter())();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -60,6 +62,19 @@ final class _SlugConverter extends TypeConverter<String, String> {
 
   @override
   String toSql(String value) => value.trim().toLowerCase();
+}
+
+/// Row type `int`, SQL type `int`, but scaled on the way in and out. It must
+/// stay unkinded even though `int` would otherwise map to
+/// `SyncColumnKind.integer`.
+final class _WeightConverter extends TypeConverter<int, int> {
+  const _WeightConverter();
+
+  @override
+  int fromSql(int fromDb) => fromDb;
+
+  @override
+  int toSql(int value) => value * 100;
 }
 
 @SyncDatabase()

@@ -34,10 +34,14 @@ void main() {
 
   test('converter columns are never assigned a wire kind', () {
     final source = File('lib/db.usync.dart').readAsStringSync();
-    // `slug` is a type-converted column whose row type is String; the
-    // generator cannot see the converter, so it must stay unkinded.
+    // `slug` is a text().map(...) column whose row type is String; the
+    // converter is erased from the declared type, so it must stay unkinded.
     expect(source, isNot(contains('db.activities.slug.name: SyncColumnKind')));
-    // It is still mapped for encode/decode, so the column is not dropped.
+    // `weight` is integer().map(...) with an int row type; it must not
+    // inherit SyncColumnKind.integer.
+    expect(source, isNot(contains('db.activities.weight.name: SyncColumnKind')));
+    // Both are still mapped for encode/decode, so the columns are not dropped.
     expect(source, contains("db.activities.slug.name: 'slug'"));
+    expect(source, contains("db.activities.weight.name: 'weight'"));
   });
 }
