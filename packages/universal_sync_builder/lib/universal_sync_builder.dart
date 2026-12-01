@@ -396,6 +396,10 @@ final class _Entity {
       for (final column in columns)
         if (column.wireKind case final kind?) '$t.${column.dartName}.name: SyncColumnKind.$kind',
     ];
+    b.writeln(
+      '    expectedColumns: '
+      '[for (final column in $t.\$columns) column.name],',
+    );
     if (kinded.isNotEmpty) {
       b.writeln('    columns: {');
       for (final entry in kinded) {
@@ -403,10 +407,6 @@ final class _Entity {
       }
       b.writeln('    },');
     }
-    b.writeln(
-      '    expectedColumns: '
-      '[for (final column in $t.\$columns) column.name],',
-    );
     b.writeln('  );');
     b.writeln('}');
     return b.toString();
