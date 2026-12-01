@@ -29,11 +29,16 @@ final class ChangePushed extends SyncEvent {
     required this.entity,
     required this.keyJson,
     required this.kind,
+    this.payload,
   });
 
   final String entity;
   final String keyJson;
   final SyncChangeKind kind;
+
+  /// Row or delta that was pushed, populated only when
+  /// [SyncOptions.emitPayloads] is enabled.
+  final Map<String, Object?>? payload;
 }
 
 final class ChangeCoalesced extends SyncEvent {
@@ -41,10 +46,15 @@ final class ChangeCoalesced extends SyncEvent {
     required super.at,
     required this.entity,
     required this.keyJson,
+    this.payload,
   });
 
   final String entity;
   final String keyJson;
+
+  /// Row or delta that was merged into the outbox entry, populated only when
+  /// [SyncOptions.emitPayloads] is enabled.
+  final Map<String, Object?>? payload;
 }
 
 final class ChangeCancelled extends SyncEvent {
@@ -64,11 +74,16 @@ final class ChangeParked extends SyncEvent {
     required this.entity,
     required this.keyJson,
     required this.failure,
+    this.payload,
   });
 
   final String entity;
   final String keyJson;
   final SyncFailure failure;
+
+  /// Row or delta that was parked, populated only when
+  /// [SyncOptions.emitPayloads] is enabled.
+  final Map<String, Object?>? payload;
 }
 
 final class ChangePromoted extends SyncEvent {
@@ -176,8 +191,39 @@ final class SyncRowRejected extends SyncEvent {
   final String message;
 }
 
+/// Emitted at `open()` when validation fails, before `open()` rethrows the
+/// typed error. Lets callers observe the failure on the streams they already
+/// started listening to, even though no instance is returned.
 final class SyncSchemaMismatchEvent extends SyncEvent {
   const SyncSchemaMismatchEvent({required super.at, required this.message});
 
   final String message;
+}
+
+/// Emitted at `open()` when a synced table participates in an `ON DELETE
+/// CASCADE` foreign key.
+///
+/// Cascade deletes run inside SQLite and bypass the typed facade, so they never
+/// reach the outbox and are never pushed. This is a warning, not a failure:
+/// `open()` still succeeds and the entity stays usable.
+final class SyncSchemaWarning extends SyncEvent {
+  const SyncSchemaWarning({
+    required super.at,
+    required this.table,
+    required this.message,
+    this.referencedTable,
+    this.action,
+  });
+
+  /// The synced table the warning is about.
+  final String table;
+
+  /// Human-readable explanation and remediation.
+  final String message;
+
+  /// The other table involved in the foreign key, when detectable.
+  final String? referencedTable;
+
+  /// `on_delete` action reported by `PRAGMA foreign_key_list`.
+  final String? action;
 }

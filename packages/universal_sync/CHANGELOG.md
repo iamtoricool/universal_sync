@@ -2,10 +2,33 @@
 
 ## Unreleased
 
+### Added
+
 - `SyncEntityRef.columns` carries the wire kind per SQL column (`SyncColumnKind`),
   so adapters never hand-map Drift types. Descriptive metadata only: it is
   excluded from `SyncEntityRef` equality and hashing.
 - `UniversalSync.logout()` as an explicit alias for `purge(localData: true)`.
+- **`ON DELETE CASCADE` detection at `open()`**: every registered entity's
+  `PRAGMA foreign_key_list` is inspected in both directions (a synced table that
+  cascades out, and another table that cascades into a synced table). Each hit
+  raises the new `SyncSchemaWarning` event on the engine's `events` stream and
+  is also available synchronously via `schemaWarnings`. Detection is advisory
+  and never fails `open()`; it reports a declared cascade even when
+  `PRAGMA foreign_keys` is off (the catalog still lists the action, only
+  enforcement is skipped).
+- **Open-time observability**: schema and capability validation now runs after
+  the engine instance is constructed. On a `SyncSchemaMismatch` the instance
+  sets `SyncStatus.schemaError`, emits `SyncSchemaMismatchEvent`, and then
+  `open()` rethrows the typed error as before. Because `open()` returns no
+  instance on failure, the failure is also published on the new static
+  `UniversalSync.openEvents` / `UniversalSync.openStatus` streams so a startup
+  indicator can observe it.
+- **`emitPayloads` wiring**: `ChangePushed`, `ChangeCoalesced` and
+  `ChangeParked` carry an optional `payload` map. It is populated from the
+  outbox row/delta only when `SyncOptions.emitPayloads` is `true` (default
+  `false`), matching PLAN §5.6's "never row payloads unless `emitPayloads`".
+  `ChangeCancelled` (create+delete) carries no payload because no row exists.
+  `ChangeCoalesced` also exposes the effective merged `kind`.
 
 ## 0.1.0 — MVP
 

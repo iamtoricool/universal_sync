@@ -83,7 +83,12 @@ final class SyncTable<Tbl extends Table, Row extends DataClass, Key extends Obje
         parts,
         delta,
       );
-      _emitEnqueue(result, entity.ref.table, entity.keyJsonOfParts(parts));
+      _emitEnqueue(
+        result,
+        entity.ref.table,
+        entity.keyJsonOfParts(parts),
+        payload: delta,
+      );
       return local;
     });
 
@@ -176,7 +181,12 @@ final class SyncTable<Tbl extends Table, Row extends DataClass, Key extends Obje
       final result = kind == SyncChangeKind.upsert
           ? await _journal.enqueueUpsert(entity.ref.table, parts, json)
           : await _journal.enqueueUpdate(entity.ref.table, parts, json);
-      _emitEnqueue(result, entity.ref.table, entity.keyJsonOfParts(parts));
+      _emitEnqueue(
+        result,
+        entity.ref.table,
+        entity.keyJsonOfParts(parts),
+        payload: json,
+      );
     });
     _context.onWrite?.call();
   }
@@ -222,7 +232,12 @@ final class SyncTable<Tbl extends Table, Row extends DataClass, Key extends Obje
     _validate(json);
     final parts = entity.keyParts(entity.keyOf(row));
     final result = await _journal.enqueueUpsert(entity.ref.table, parts, json);
-    _emitEnqueue(result, entity.ref.table, entity.keyJsonOfParts(parts));
+    _emitEnqueue(
+      result,
+      entity.ref.table,
+      entity.keyJsonOfParts(parts),
+      payload: json,
+    );
   }
 
   void _validate(Map<String, Object?> json) {
@@ -244,12 +259,34 @@ final class SyncTable<Tbl extends Table, Row extends DataClass, Key extends Obje
     }
   }
 
-  void _emitEnqueue(EnqueueResult result, String table, String keyJson) {
+  void _emitEnqueue(
+    EnqueueResult result,
+    String table,
+    String keyJson, {
+    Map<String, Object?>? payload,
+  }) {
     final now = _context.options.clock.now().toUtc();
+    final carried = _payload(payload);
+    // ChangeCancelled carries no payload: a cancelled create+delete has no
+    // row to attach, so a payload field there would always be null.
     if (result.cancelled) {
       _context.emit(ChangeCancelled(at: now, entity: table, keyJson: keyJson));
     } else if (result.coalesced) {
-      _context.emit(ChangeCoalesced(at: now, entity: table, keyJson: keyJson));
+      _context.emit(
+        ChangeCoalesced(
+          at: now,
+          entity: table,
+          keyJson: keyJson,
+          payload: carried,
+        ),
+      );
     }
+  }
+
+  /// Row or delta to attach to an event, or `null` unless payloads are
+  /// enabled. Returns a copy so listeners cannot mutate engine state.
+  Map<String, Object?>? _payload(Map<String, Object?>? source) {
+    if (!_context.options.emitPayloads) return null;
+    return source == null ? null : Map<String, Object?>.of(source);
   }
 }

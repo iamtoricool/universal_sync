@@ -73,8 +73,11 @@ joins and writes made directly through Drift are invisible to the engine unless
 - The consumer's `@DriftDatabase`, `schemaVersion` and generated code are not
   modified.
 - `ON DELETE CASCADE` on a synced table bypasses the facade; the engine does not
-  see those deletes. Avoid cascades into synced tables or delete through the
-  facade.
+  see those deletes. `open()` scans `PRAGMA foreign_key_list` for cascades in
+  either direction and emits a `SyncSchemaWarning` (also exposed as
+  `schemaWarnings`). This is advisory: it reports the declared action even when
+  `PRAGMA foreign_keys` is off. Avoid cascades into synced tables or delete
+  through the facade.
 
 ## Limits
 

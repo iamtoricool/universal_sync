@@ -1,0 +1,365 @@
+import 'dart:async';
+
+import 'package:drift/drift.dart' hide isNull, isNotNull;
+import 'package:drift/native.dart';
+import 'package:test/test.dart';
+
+import 'package:universal_sync/testing.dart';
+import 'package:universal_sync/universal_sync.dart';
+
+import 'support/entities.dart';
+import 'support/rig.dart';
+import 'support/test_db.dart';
+
+/// Recreates `tasks` with an outbound `ON DELETE CASCADE` to `parents`.
+Future<void> _outboundCascade(TestDatabase db) async {
+  await db.select(db.tasks).get(); // force Drift's createAll to run
+  await db.customStatement('CREATE TABLE parents (id TEXT PRIMARY KEY)');
+  await db.customStatement('DROP TABLE tasks');
+  await db.customStatement(
+    'CREATE TABLE tasks ('
+    'id TEXT PRIMARY KEY NOT NULL, '
+    'title TEXT NOT NULL, '
+    'done INTEGER NOT NULL DEFAULT 0, '
+    'user_id TEXT, '
+    'updated_at INTEGER NOT NULL, '
+    'parent_id TEXT REFERENCES parents(id) ON DELETE CASCADE)',
+  );
+}
+
+/// Adds a non-synced `children` table that cascades into `tasks`.
+Future<void> _inboundCascade(TestDatabase db) async {
+  await db.select(db.tasks).get();
+  await db.customStatement(
+    'CREATE TABLE children ('
+    'id TEXT PRIMARY KEY, '
+    'task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE)',
+  );
+}
+
+void main() {
+  group('ON DELETE CASCADE detection at open()', () {
+    test('warns when a synced table declares an outbound cascade', () async {
+      final rig = await TestRig.create(prepare: _outboundCascade);
+      addTearDown(rig.dispose);
+
+      final openEvents = <SyncEvent>[];
+      final sub = UniversalSync.openEvents.listen(openEvents.add);
+      addTearDown(sub.cancel);
+
+      // Warnings are buffered and replayed to the first events listener.
+      final events = <SyncEvent>[];
+      final eventsSub = rig.sync.events.listen(events.add);
+      addTearDown(eventsSub.cancel);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(rig.sync.schemaWarnings, hasLength(1));
+      final warning = rig.sync.schemaWarnings.single;
+      expect(warning, isA<SyncSchemaWarning>());
+      expect(warning.table, 'tasks');
+      expect(warning.referencedTable, 'parents');
+      expect(warning.action, 'CASCADE');
+      expect(warning.message, contains('bypass'));
+
+      expect(
+        events.whereType<SyncSchemaWarning>().map((e) => e.table),
+        contains('tasks'),
+      );
+    });
+
+    test('warns when another table cascades into a synced table', () async {
+      final rig = await TestRig.create(prepare: _inboundCascade);
+      addTearDown(rig.dispose);
+
+      expect(rig.sync.schemaWarnings, hasLength(1));
+      final warning = rig.sync.schemaWarnings.single;
+      expect(warning.table, 'tasks');
+      expect(warning.message, contains('cascades into tasks'));
+
+      final buffered = <SyncEvent>[];
+      final sub = rig.sync.events.listen(buffered.add);
+      addTearDown(sub.cancel);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(buffered.whereType<SyncSchemaWarning>(), hasLength(1));
+    });
+
+    test('a table without cascades produces no warning', () async {
+      final rig = await TestRig.create();
+      addTearDown(rig.dispose);
+
+      expect(rig.sync.schemaWarnings, isEmpty);
+
+      final events = <SyncEvent>[];
+      final sub = rig.sync.events.listen(events.add);
+      addTearDown(sub.cancel);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(events.whereType<SyncSchemaWarning>(), isEmpty);
+    });
+
+    test('detection still reports the declared action when foreign keys are off', () async {
+      // Drift leaves PRAGMA foreign_keys off by default; the catalog still
+      // reports the declared action, so the advisory warning still fires.
+      final rig = await TestRig.create(prepare: _outboundCascade);
+      addTearDown(rig.dispose);
+      final enabled = await rig.sync.schema.foreignKeysEnabled();
+      expect(enabled, isFalse);
+      expect(rig.sync.schemaWarnings, isNotEmpty);
+    });
+
+    test('ForeignKeyRef exposes the parsed pragma row', () async {
+      final db = TestDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await _outboundCascade(db);
+      final schema = await SyncSchema.install(db);
+
+      final refs = await schema.foreignKeysOf('tasks');
+      final ref = refs.single;
+      expect(ref.referencedTable, 'parents');
+      expect(ref.fromColumn, 'parent_id');
+      expect(ref.toColumn, 'id');
+      expect(ref.onDelete, 'CASCADE');
+      expect(ref.cascadesOnDelete, isTrue);
+      expect(ref.toString(), contains('CASCADE'));
+
+      // A table with no foreign keys yields an empty list, not an error.
+      expect(await schema.foreignKeysOf('parents'), isEmpty);
+    });
+  });
+
+  group('schema-failure observability at open()', () {
+    test('a column mismatch emits an event and status before throwing', () async {
+      final db = TestDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final normal = tasksEntity(db);
+      final broken = SyncEntity<Tasks, Task, String>(
+        table: db.tasks,
+        keyColumns: const ['id'],
+        keyOf: normal.keyOf,
+        whereKey: normal.whereKey,
+        encode: normal.encode,
+        decode: normal.decode,
+        keyParts: normal.keyParts,
+        keyFromParts: normal.keyFromParts,
+        expectedColumns: const ['not_a_column'],
+      );
+
+      final events = <SyncEvent>[];
+      final statuses = <SyncStatus>[];
+      final eventSub = UniversalSync.openEvents.listen(events.add);
+      final statusSub = UniversalSync.openStatus.listen(statuses.add);
+      addTearDown(eventSub.cancel);
+      addTearDown(statusSub.cancel);
+
+      await expectLater(
+        UniversalSync.open<TestDatabase>(
+          database: db,
+          entities: <SyncEntityBase>[broken],
+          transport: FakeTransport(),
+        ),
+        throwsA(isA<SyncSchemaMismatch>()),
+      );
+      // Broadcast delivery is asynchronous; let the queues drain.
+      await Future<void>.delayed(Duration.zero);
+
+      final mismatch = events.whereType<SyncSchemaMismatchEvent>().single;
+      expect(mismatch.message, contains('not_a_column'));
+      expect(statuses, contains(SyncStatus.schemaError));
+    });
+
+    test('a package-table mismatch is observable and still throws', () async {
+      final db = TestDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      // Install, then drop a non-indexed column the way a conflicting migration
+      // would. Install's CREATE ... IF NOT EXISTS is a no-op, so the next step
+      // is the column validation that open() runs.
+      await db.select(db.tasks).get();
+      await SyncSchema.install(db, validate: false);
+      await db.customStatement('ALTER TABLE us_outbox DROP COLUMN leased_by');
+
+      final events = <SyncEvent>[];
+      final sub = UniversalSync.openEvents.listen(events.add);
+      addTearDown(sub.cancel);
+
+      await expectLater(
+        UniversalSync.open<TestDatabase>(
+          database: db,
+          entities: <SyncEntityBase>[tasksEntity(db)],
+          transport: FakeTransport(),
+        ),
+        throwsA(isA<SyncSchemaMismatch>()),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(events.whereType<SyncSchemaMismatchEvent>(), isNotEmpty);
+    });
+
+    test('a successful open does not report schemaError', () async {
+      final statuses = <SyncStatus>[];
+      final sub = UniversalSync.openStatus.listen(statuses.add);
+      addTearDown(sub.cancel);
+
+      final rig = await TestRig.create();
+      addTearDown(rig.dispose);
+
+      await Future<void>.delayed(Duration.zero);
+      expect(rig.sync.status, SyncStatus.idle);
+      expect(statuses, isNot(contains(SyncStatus.schemaError)));
+    });
+  });
+
+  group('emitPayloads', () {
+    SyncOptions payloadOptions(TestClock clock, {required bool emit}) => SyncOptions(
+      clock: clock,
+      backoff: const FixedBackoff(Duration.zero),
+      autoDrain: false,
+      pullPageSize: 2,
+      emitPayloads: emit,
+    );
+
+    test('payloads are omitted by default', () async {
+      final rig = await TestRig.create();
+      addTearDown(rig.dispose);
+      final events = <SyncEvent>[];
+      final sub = rig.sync.events.listen(events.add);
+      addTearDown(sub.cancel);
+
+      await rig.tasks.create(
+        TasksCompanion.insert(id: 't1', title: 'v1', updatedAt: rig.clock.now()),
+      );
+      await rig.tasks.patch('t1', TasksCompanion(title: const Value('v2')));
+      await rig.sync.drain();
+      await Future<void>.delayed(Duration.zero);
+
+      final pushed = events.whereType<ChangePushed>().single;
+      expect(pushed.payload, isNull);
+      final coalesced = events.whereType<ChangeCoalesced>().single;
+      expect(coalesced.payload, isNull);
+    });
+
+    test('ChangePushed carries the pushed row when enabled', () async {
+      final clock = TestClock(DateTime.utc(2026));
+      final rig = await TestRig.create(
+        options: payloadOptions(clock, emit: true),
+      );
+      addTearDown(rig.dispose);
+      final events = <SyncEvent>[];
+      final sub = rig.sync.events.listen(events.add);
+      addTearDown(sub.cancel);
+
+      await rig.tasks.create(
+        TasksCompanion.insert(id: 't1', title: 'v1', updatedAt: rig.clock.now()),
+      );
+      await rig.sync.drain();
+      await Future<void>.delayed(Duration.zero);
+
+      final pushed = events.whereType<ChangePushed>().single;
+      expect(pushed.payload, isNotNull);
+      expect(pushed.payload!['id'], 't1');
+      expect(pushed.payload!['title'], 'v1');
+    });
+
+    test('ChangeCoalesced carries the merged delta when enabled', () async {
+      final clock = TestClock(DateTime.utc(2026));
+      final rig = await TestRig.create(
+        options: payloadOptions(clock, emit: true),
+      );
+      addTearDown(rig.dispose);
+      final events = <SyncEvent>[];
+      final sub = rig.sync.events.listen(events.add);
+      addTearDown(sub.cancel);
+
+      await rig.tasks.create(
+        TasksCompanion.insert(id: 't1', title: 'v1', updatedAt: rig.clock.now()),
+      );
+      await rig.tasks.patch('t1', TasksCompanion(title: const Value('v2')));
+      await Future<void>.delayed(Duration.zero);
+
+      final coalesced = events.whereType<ChangeCoalesced>().single;
+      expect(coalesced.payload, isNotNull);
+      expect(coalesced.payload!['title'], 'v2');
+    });
+
+    test('ChangeParked carries the parked row when enabled', () async {
+      final clock = TestClock(DateTime.utc(2026));
+      final rig = await TestRig.create(
+        options: SyncOptions(
+          clock: clock,
+          backoff: const FixedBackoff(Duration.zero),
+          autoDrain: false,
+          pullPageSize: 2,
+          emitPayloads: true,
+          maxAttempts: 1,
+        ),
+      );
+      addTearDown(rig.dispose);
+      final events = <SyncEvent>[];
+      final sub = rig.sync.events.listen(events.add);
+      addTearDown(sub.cancel);
+
+      await rig.tasks.create(
+        TasksCompanion.insert(id: 't1', title: 'v1', updatedAt: rig.clock.now()),
+      );
+      rig.server.rejectNext(1, const PermanentFailure('nope'));
+      await rig.sync.drain();
+      await Future<void>.delayed(Duration.zero);
+
+      final parked = events.whereType<ChangeParked>().single;
+      expect(parked.payload, isNotNull);
+      expect(parked.payload!['id'], 't1');
+      expect(parked.payload!['title'], 'v1');
+    });
+
+    test('ChangeCancelled carries no payload (no row exists to attach)', () async {
+      final clock = TestClock(DateTime.utc(2026));
+      final rig = await TestRig.create(
+        options: SyncOptions(
+          clock: clock,
+          backoff: const FixedBackoff(Duration.zero),
+          autoDrain: false,
+          pullPageSize: 2,
+          emitPayloads: true,
+          cancelUnsyncedCreateThenDelete: true,
+        ),
+      );
+      addTearDown(rig.dispose);
+      final events = <SyncEvent>[];
+      final sub = rig.sync.events.listen(events.add);
+      addTearDown(sub.cancel);
+
+      await rig.tasks.create(
+        TasksCompanion.insert(id: 't1', title: 'v1', updatedAt: rig.clock.now()),
+      );
+      await rig.tasks.remove('t1');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(events.whereType<ChangeCancelled>(), hasLength(1));
+    });
+
+    test('ChangeParked omits the payload by default', () async {
+      final rig = await TestRig.create(
+        options: SyncOptions(
+          clock: TestClock(DateTime.utc(2026)),
+          backoff: const FixedBackoff(Duration.zero),
+          autoDrain: false,
+          pullPageSize: 2,
+          maxAttempts: 1,
+        ),
+      );
+      addTearDown(rig.dispose);
+      final events = <SyncEvent>[];
+      final sub = rig.sync.events.listen(events.add);
+      addTearDown(sub.cancel);
+
+      await rig.tasks.create(
+        TasksCompanion.insert(id: 't1', title: 'v1', updatedAt: rig.clock.now()),
+      );
+      rig.server.rejectNext(1, const PermanentFailure('nope'));
+      await rig.sync.drain();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(events.whereType<ChangeParked>().single.payload, isNull);
+    });
+  });
+}
