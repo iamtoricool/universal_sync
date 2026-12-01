@@ -1431,7 +1431,13 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   /// reported even when `PRAGMA foreign_keys` is off (the catalog still
   /// reports it; only enforcement is skipped).
   Future<void> _detectCascadeWarnings() async {
-    final synced = {for (final entity in entities) entity.ref.table};
+    // SQLite table names are case-insensitive, and `PRAGMA foreign_key_list`
+    // echoes the referenced name exactly as it was written in the child's DDL.
+    // Key by lower-case spelling so `REFERENCES Tasks(id)` against a registered
+    // `tasks` table is still detected, and keep the registered spelling to
+    // report, so consumers keyed on `entity.ref.table` match.
+    final syncedByLower = {for (final entity in entities) entity.ref.table.toLowerCase(): entity.ref.table};
+    bool isSynced(String name) => syncedByLower.containsKey(name.toLowerCase());
     final warnings = <SyncSchemaWarning>[];
     final seen = <String>{};
 
@@ -1442,8 +1448,10 @@ final class UniversalSync<DB extends GeneratedDatabase> {
       required bool inbound,
     }) {
       // `owner` is the table that declares the constraint, so two different
-      // child tables referencing the same synced table stay distinct.
-      if (!seen.add('$owner|${fk.referencedTable}|${fk.fromColumn}')) return;
+      // child tables referencing the same synced table stay distinct. Compare
+      // case-insensitively, since the same table may be spelled differently.
+      final dedupe = '${owner.toLowerCase()}|${fk.referencedTable.toLowerCase()}|${fk.fromColumn}';
+      if (!seen.add(dedupe)) return;
       // For an outbound cascade the "other" table is the one the synced table
       // points at. For an inbound cascade it is the declaring child table, so
       // `table` and `referencedTable` stay distinct and the child is named.
@@ -1466,8 +1474,9 @@ final class UniversalSync<DB extends GeneratedDatabase> {
       );
     }
 
-    // Outbound: the synced table declares the cascade to another table.
-    for (final table in synced) {
+    // Outbound: the synced table declares the cascade to another table. Iterate
+    // the registered spellings; PRAGMA resolves the name case-insensitively.
+    for (final table in syncedByLower.values) {
       for (final fk in await _safeForeignKeys(table)) {
         if (fk.cascadesOnDelete) {
           add(table: table, owner: table, fk: fk, inbound: false);
@@ -1478,11 +1487,12 @@ final class UniversalSync<DB extends GeneratedDatabase> {
     // Inbound: another table cascades into a synced table. SQLite does not
     // index this direction, so scan every non-synced table's foreign keys.
     for (final owner in await _allTableNames()) {
-      if (synced.contains(owner)) continue;
+      if (isSynced(owner)) continue;
       for (final fk in await _safeForeignKeys(owner)) {
-        if (fk.cascadesOnDelete && synced.contains(fk.referencedTable)) {
+        if (fk.cascadesOnDelete && isSynced(fk.referencedTable)) {
           add(
-            table: fk.referencedTable,
+            // Report the registered spelling, not the child's spelling.
+            table: syncedByLower[fk.referencedTable.toLowerCase()]!,
             owner: owner,
             fk: fk,
             inbound: true,

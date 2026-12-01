@@ -52,6 +52,18 @@ Future<void> _twoInboundCascades(TestDatabase db) async {
   );
 }
 
+/// Adds a non-synced child that references `tasks` with different casing.
+Future<void> _inboundCascadeDifferentCase(TestDatabase db) async {
+  await db.select(db.tasks).get();
+  // SQLite treats table names case-insensitively, so this cascade is real even
+  // though the child spells the referenced table `Tasks`.
+  await db.customStatement(
+    'CREATE TABLE children ('
+    'id TEXT PRIMARY KEY, '
+    'task_id TEXT REFERENCES Tasks(id) ON DELETE CASCADE)',
+  );
+}
+
 /// Counts `us_outbox` rows directly, independent of any engine instance.
 Future<int> _outboxCount(TestDatabase db) async {
   final rows = await db.customSelect('SELECT COUNT(*) AS n FROM us_outbox').get();
@@ -147,6 +159,18 @@ void main() {
         warnings.map((w) => w.referencedTable).toSet(),
         {'children', 'attachments'},
       );
+    });
+
+    test('inbound cascade is detected despite different name casing', () async {
+      final rig = await TestRig.create(prepare: _inboundCascadeDifferentCase);
+      addTearDown(rig.dispose);
+
+      expect(rig.sync.schemaWarnings, hasLength(1));
+      final warning = rig.sync.schemaWarnings.single;
+      // The entity is registered as `tasks`; report that spelling even though
+      // the child wrote `Tasks`, so consumers keyed on entity.ref.table match.
+      expect(warning.table, 'tasks');
+      expect(warning.referencedTable, 'children');
     });
 
     test('open-time warnings are also replayed on instance events', () async {
