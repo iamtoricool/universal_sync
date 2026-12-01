@@ -244,6 +244,48 @@ void main() {
         lastError: null,
       );
       expect(diagnostics.toString(), contains('pending: 1'));
+      // Pragma fields default to empty so old call sites keep compiling.
+      expect(diagnostics.pragmas, isEmpty);
+      expect(diagnostics.warnings, isEmpty);
+    });
+
+    test('diagnostics warnings explain unrecommended pragmas', () {
+      expect(SyncDiagnostics.warningsFor(const {}), isEmpty);
+      expect(
+        SyncDiagnostics.warningsFor(const {
+          'journal_mode': 'wal',
+          'synchronous': '1',
+          'foreign_keys': '1',
+          'busy_timeout': '5000',
+        }),
+        isEmpty,
+      );
+
+      final warnings = SyncDiagnostics.warningsFor(const {
+        'journal_mode': 'delete',
+        'synchronous': '0',
+        'foreign_keys': '0',
+        'busy_timeout': '0',
+      });
+
+      expect(warnings, hasLength(4));
+      expect(warnings[0], contains('journal_mode'));
+      expect(warnings[0], contains('WAL'));
+      expect(warnings[1], contains('synchronous'));
+      expect(warnings[2], contains('foreign_keys'));
+      expect(warnings[3], contains('busy_timeout'));
+    });
+
+    test('diagnostics warnings treat FULL synchronous as acceptable', () {
+      expect(
+        SyncDiagnostics.warningsFor(const {'synchronous': '2'}),
+        isEmpty,
+      );
+      // Unparseable or absent values are not guessed at.
+      expect(
+        SyncDiagnostics.warningsFor(const {'busy_timeout': 'not-a-number'}),
+        isEmpty,
+      );
     });
 
     test('local exceptions explain themselves', () {

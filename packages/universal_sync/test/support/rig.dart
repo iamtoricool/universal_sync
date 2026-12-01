@@ -13,15 +13,19 @@ final class TestRig {
     required this.clock,
     required this.server,
     required this.sync,
-  }) : entity = tasksEntity(db);
+  }) : entity = tasksEntity(db),
+       _notes = notesEntity(db);
 
   final TestDatabase db;
   final TestClock clock;
   final FakeTransport server;
   final UniversalSync<TestDatabase> sync;
   final SyncEntity<Tasks, Task, String> entity;
+  final SyncEntity<Notes, Note, String> _notes;
 
   SyncTable<Tasks, Task, String> get tasks => sync.table(entity);
+
+  SyncTable<Notes, Note, String> get notes => sync.table(_notes);
 
   static Future<TestRig> create({
     SyncOptions? options,

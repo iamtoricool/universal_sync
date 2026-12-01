@@ -89,4 +89,33 @@ void main() {
     addTearDown(rig.dispose);
     expect((await rig.sync.diagnostics()).schemaVersion, kSyncSchemaVersion);
   });
+
+  test('pragmaValues reports the recommended pragmas', () async {
+    final schema = await SyncSchema.install(db);
+
+    final pragmas = await schema.pragmaValues();
+
+    expect(pragmas.keys, containsAll(SyncSchema.reportedPragmas));
+    // In-memory SQLite reports `memory` and disables foreign keys by default.
+    expect(pragmas['journal_mode'], 'memory');
+    expect(pragmas['synchronous'], isNotNull);
+    expect(pragmas['foreign_keys'], '0');
+    expect(pragmas['busy_timeout'], '0');
+  });
+
+  test('pragmaValues reflects pragmas the app sets', () async {
+    final schema = await SyncSchema.install(db);
+    await db.customStatement('PRAGMA foreign_keys = ON');
+    await db.customStatement('PRAGMA busy_timeout = 5000');
+
+    final pragmas = await schema.pragmaValues();
+
+    expect(pragmas['foreign_keys'], '1');
+    expect(pragmas['busy_timeout'], '5000');
+    // An in-memory database cannot switch to WAL, so that warning stays.
+    expect(
+      SyncDiagnostics.warningsFor(pragmas),
+      everyElement(contains('journal_mode')),
+    );
+  });
 }

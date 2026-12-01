@@ -131,14 +131,23 @@ atomic; prefer the typed methods).
 ### 4. Sync
 
 ```dart
-await sync.syncNow(push: true, pull: true); // bootstrap once, then push + pull
+await sync.syncNow();                        // bootstrap once, then push + pull
+await sync.syncNow(push: false);             // pull only (bootstrap still runs)
 await sync.drain();                          // push only
 await sync.pull();                           // pull only
 ```
 
+`syncNow()` pushes and pulls by default (`SyncOrder.pushThenPull`), matching
+`drain()` followed by `pull()`. Pass `push: false` or `pull: false` to skip a
+phase.
+
 `drain()` is single-flight, claims work atomically, loops until the queue is
 empty or its time budget is spent, and never blocks concurrent callers.
 `pull()` paginates per entity until `hasMore` is false.
+
+`bootstrap()` is chunked and resumable: it uploads one entity at a time in
+`bootstrapChunkSize` batches, persisting progress in `us_meta`, so an
+interrupted run continues where it stopped instead of restarting.
 
 ## API at a glance
 
@@ -147,10 +156,10 @@ empty or its time budget is spent, and never blocks concurrent callers.
 | `UniversalSync.open<DB>(...)` | Install/validate schema, recover leases |
 | `sync.table(entity)` | Typed write facade |
 | `sync.drain()`, `pull()`, `syncNow()` | Sync cycles |
-| `sync.bootstrap()` | Run the first-run policy exactly once |
+| `sync.bootstrap()` | Run the first-run policy (chunked, resumable) |
 | `sync.events` | Typed lifecycle stream |
 | `sync.status`, `statusStream` | `idle / draining / pulling / offline / authRequired` |
-| `sync.diagnostics()` | Queue depth, bytes, tombstones, conflicts, install id |
+| `sync.diagnostics()` | Queue depth, bytes, tombstones, conflicts, PRAGMAs, warnings |
 | `sync.conflicts()`, `resolveConflict()` | Durable manual conflicts |
 | `sync.retryParked()`, `discardParked()` | Explicit dead-letter control |
 | `sync.purge({localData})` | Wipe sync state (and optionally local rows) |
@@ -162,7 +171,8 @@ empty or its time budget is spent, and never blocks concurrent callers.
 (exponential/fixed/none), `maxAttempts`, `lease`, `tombstoneRetention`,
 `maxOutboxBytes`, `autoDrain` + debounce, `skipUnchangedPulls`,
 `purgeOnUserChange`, `stampUpdatedAt`, `cancelUnsyncedCreateThenDelete`,
-`promoteDependentUpdates`, `conflictPolicy`, injectable `SyncClock`.
+`promoteDependentUpdates`, `conflictPolicy`, `bootstrapChunkSize`, injectable
+`SyncClock`.
 
 ### Conflict policies
 

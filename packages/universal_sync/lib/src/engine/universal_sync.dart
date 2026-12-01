@@ -404,12 +404,15 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   }
 
   /// Push, then pull. Bootstraps once if configured.
+  ///
+  /// Both phases run by default, matching `drain()` + `pull()`: PLAN.md §5.4
+  /// defines `syncNow()` as "push then pull".
   Future<SyncReport> syncNow({
     bool push = true,
-    bool pull = false,
+    bool pull = true,
     SyncCancelToken? cancel,
   }) async {
-    final bootstrapReport = await bootstrap();
+    final bootstrapReport = await bootstrap(cancel: cancel);
     final pushReport = push ? await drain(cancel: cancel) : const SyncReport();
     final pullReport = pull ? await this.pull(cancel: cancel) : const SyncReport();
     return SyncReport(
@@ -425,42 +428,172 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   }
 
   /// Runs the configured first-run policy exactly once.
-  Future<SyncReport> bootstrap() async {
+  ///
+  /// Uploads are **chunked and resumable** (PLAN.md §5.8): one entity is
+  /// processed at a time and each chunk of [SyncOptions.bootstrapChunkSize]
+  /// rows commits its outbox upserts together with a progress marker in
+  /// `us_meta`. An interrupted call therefore resumes at the next un-enqueued
+  /// row; re-enqueuing an already-processed row is harmless because the
+  /// journal coalesces it. `bootstrap_done='1'` is written in the same
+  /// transaction as the final chunk, so the policy is never recorded as
+  /// finished while rows are still missing.
+  ///
+  /// The report's `coalesced` count covers the rows enqueued by this call.
+  Future<SyncReport> bootstrap({SyncCancelToken? cancel}) async {
     if (await schema.metaValue('bootstrap_done') == '1') {
       return const SyncReport();
     }
 
     switch (bootstrapPolicy) {
       case SkipBootstrap():
-        await schema.setMetaValue('bootstrap_done', '1');
+        await _markBootstrapDone();
         return const SyncReport();
 
       case ServerWinsBootstrap():
-        await journal.resetCursors();
-        await schema.setMetaValue('bootstrap_done', '1');
+        await db.transaction(() async {
+          await journal.resetCursors();
+          await schema.setMetaValue('bootstrap_done', '1');
+          await schema.setMetaValue(_bootstrapProgressKey, '');
+        });
         return const SyncReport();
 
       case UploadLocal():
       case MergeByUpdatedAt():
-        var enqueued = 0;
+        return _uploadLocalChunked(cancel: cancel);
+    }
+  }
+
+  /// `us_meta` key holding the resumable upload position.
+  ///
+  /// Stores `{"entity": <table>, "after": <sort key>}`: the first row of
+  /// [entity] that still needs an upsert. Absent or empty means "start at the
+  /// first registered entity". The position is part of the same transaction as
+  /// the chunk it describes, so it can only ever trail committed work.
+  static const String _bootstrapProgressKey = 'bootstrap_progress';
+
+  Future<void> _markBootstrapDone() async {
+    await db.transaction(() async {
+      await schema.setMetaValue('bootstrap_done', '1');
+      await schema.setMetaValue(_bootstrapProgressKey, '');
+    });
+  }
+
+  /// Enqueues every local row as an upsert, one entity and one chunk per
+  /// transaction, resuming from the position persisted by a previous call.
+  Future<SyncReport> _uploadLocalChunked({SyncCancelToken? cancel}) async {
+    final chunkSize = options.bootstrapChunkSize < 1 ? 1 : options.bootstrapChunkSize;
+    final progress = await _readBootstrapProgress();
+
+    // A marker for an entity that is no longer registered cannot be resumed:
+    // start over. Re-enqueueing is idempotent, so this stays safe.
+    final resumeEntity = progress == null
+        ? null
+        : entities.any((adapter) => adapter.ref.table == progress.entity)
+        ? progress.entity
+        : null;
+    final startEntity = resumeEntity == null ? 0 : entities.indexWhere((adapter) => adapter.ref.table == resumeEntity);
+
+    var enqueued = 0;
+    for (var entityIndex = startEntity; entityIndex < entities.length; entityIndex++) {
+      final adapter = entities[entityIndex];
+      final rows = (await adapter.readAllLocal(db)).toList();
+      // `readAllLocal` does not promise an order, so sort by the declared
+      // primary-key columns. The persisted position is one of those sort keys
+      // and stays meaningful across runs even if rows were added or removed.
+      final sortKeys = <String>[for (final row in rows) _bootstrapSortKey(adapter.ref.primaryKey, row)];
+      final order = List<int>.generate(rows.length, (index) => index)
+        ..sort((a, b) => sortKeys[a].compareTo(sortKeys[b]));
+
+      var position = 0;
+      if (progress != null && adapter.ref.table == resumeEntity) {
+        position = _resumePosition(sortKeys, order, progress.after);
+      }
+
+      while (position < order.length) {
+        if (cancel?.isCancelled ?? false) {
+          return SyncReport(coalesced: enqueued);
+        }
+
+        final end = position + chunkSize > order.length ? order.length : position + chunkSize;
+        final chunk = <int>[for (var i = position; i < end; i++) order[i]];
+        final atEnd = end >= order.length;
+        final lastEntity = entityIndex == entities.length - 1;
+
         await db.transaction(() async {
-          for (final adapter in entities) {
-            final rows = await adapter.readAllLocal(db);
-            for (final row in rows) {
-              final parts = adapter.keyPartsFromJsonRow(row);
-              await journal.enqueueUpsert(adapter.ref.table, parts, row);
-              enqueued++;
-            }
+          for (final index in chunk) {
+            final row = rows[index];
+            await journal.enqueueUpsert(
+              adapter.ref.table,
+              adapter.keyPartsFromJsonRow(row),
+              row,
+            );
+          }
+
+          if (atEnd && lastEntity) {
+            await schema.setMetaValue('bootstrap_done', '1');
+            await schema.setMetaValue(_bootstrapProgressKey, '');
+          } else {
+            // Point at the next row, or at the first row of the next entity.
+            final nextEntity = atEnd ? entities[entityIndex + 1] : adapter;
+            await schema.setMetaValue(
+              _bootstrapProgressKey,
+              jsonEncode({
+                'entity': nextEntity.ref.table,
+                'after': atEnd ? null : sortKeys[chunk.last],
+              }),
+            );
           }
         });
-        await schema.setMetaValue('bootstrap_done', '1');
-        return SyncReport(coalesced: enqueued);
+
+        // Count only committed chunks so a rolled-back transaction cannot
+        // inflate the report.
+        enqueued += chunk.length;
+        position = end;
+      }
+    }
+
+    // Every entity was empty, or the position already pointed past the last
+    // one: record the finished policy without touching the outbox.
+    await _markBootstrapDone();
+    return SyncReport(coalesced: enqueued);
+  }
+
+  /// Deterministic ordering key for [row] built from the entity's primary key.
+  static String _bootstrapSortKey(List<String> primaryKey, Map<String, Object?> row) {
+    if (primaryKey.isEmpty) return jsonEncode(row);
+    return primaryKey.map((column) => '${row[column]}').join('\u0000');
+  }
+
+  /// Index of the first row whose sort key sorts after [after].
+  static int _resumePosition(List<String> sortKeys, List<int> order, String? after) {
+    if (after == null) return 0;
+    var position = 0;
+    while (position < order.length && sortKeys[order[position]].compareTo(after) <= 0) {
+      position++;
+    }
+    return position;
+  }
+
+  Future<_BootstrapProgress?> _readBootstrapProgress() async {
+    final raw = await schema.metaValue(_bootstrapProgressKey);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final entity = decoded['entity'];
+      if (entity is! String || entity.isEmpty) return null;
+      final after = decoded['after'];
+      return _BootstrapProgress(entity, after is String ? after : null);
+    } on FormatException {
+      // A hand-edited or truncated marker is not recoverable: restart.
+      return null;
     }
   }
 
   Future<SyncDiagnostics> diagnostics() async {
     final installId = await schema.metaValue('install_id') ?? 'unknown';
     final schemaVersion = int.tryParse(await schema.metaValue('schema_version') ?? '') ?? 0;
+    final pragmas = await schema.pragmaValues();
     return SyncDiagnostics(
       pending: await journal.countOutbox('pending'),
       inflight: await journal.countOutbox('inflight'),
@@ -471,6 +604,8 @@ final class UniversalSync<DB extends GeneratedDatabase> {
       installId: installId,
       schemaVersion: schemaVersion,
       lastError: _lastError,
+      pragmas: pragmas,
+      warnings: SyncDiagnostics.warningsFor(pragmas),
     );
   }
 
@@ -510,7 +645,13 @@ final class UniversalSync<DB extends GeneratedDatabase> {
         await adapter.deleteAllLocal(db);
       }
     }
-    await schema.setMetaValue('bootstrap_done', '0');
+    // Reset the first-run policy *and* its resume position: the queued
+    // uploads were just discarded, so a stale marker would silently skip
+    // rows on the next bootstrap (for example after a user change).
+    await db.transaction(() async {
+      await schema.setMetaValue('bootstrap_done', '0');
+      await schema.setMetaValue(_bootstrapProgressKey, '');
+    });
   }
 
   Future<void> dispose() async {
@@ -1121,4 +1262,16 @@ final class _ConflictOutcome {
 
   final bool applied;
   final int conflicts;
+}
+
+/// Resumable bootstrap position: the first row still needing an upsert.
+final class _BootstrapProgress {
+  const _BootstrapProgress(this.entity, this.after);
+
+  /// Table whose upload was interrupted.
+  final String entity;
+
+  /// Primary-key sort key of the last row already enqueued, or `null` to start
+  /// at the first row of [entity].
+  final String? after;
 }

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:test/test.dart';
@@ -616,6 +618,58 @@ void main() {
     test('unknown codes remain loadable', () {
       final restored = SyncFailure.fromJson({'code': 'fromTheFuture'});
       expect(restored, isA<UnknownFailure>());
+    });
+  });
+
+  group('diagnostics', () {
+    test('reports PRAGMA values and their warnings', () async {
+      final diagnostics = await sync.diagnostics();
+
+      expect(diagnostics.pragmas['journal_mode'], 'memory');
+      expect(diagnostics.pragmas['foreign_keys'], '0');
+      expect(diagnostics.pragmas['busy_timeout'], '0');
+      expect(diagnostics.pragmas['synchronous'], isNotNull);
+      // In-memory SQLite is neither WAL nor busy-timeout configured.
+      expect(diagnostics.warnings, isNotEmpty);
+      expect(
+        diagnostics.warnings.any((String w) => w.contains('journal_mode')),
+        isTrue,
+      );
+      expect(
+        diagnostics.warnings.any((String w) => w.contains('busy_timeout')),
+        isTrue,
+      );
+    });
+
+    test('a WAL database with sane pragmas reports no warnings', () async {
+      // In-memory SQLite cannot switch to WAL, so use a temp file database.
+      final dir = await Directory.systemTemp.createTemp('usync_pragma');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/wal.sqlite');
+      final walDb = TestDatabase(NativeDatabase(file));
+      final walSync = await UniversalSync.open<TestDatabase>(
+        database: walDb,
+        entities: <SyncEntityBase>[tasksEntity(walDb)],
+        transport: FakeTransport(),
+        options: SyncOptions(
+          clock: TestClock(DateTime.utc(2026)),
+          backoff: const FixedBackoff(Duration.zero),
+        ),
+      );
+      addTearDown(() async {
+        await walSync.dispose();
+        await walDb.close();
+      });
+      await walDb.customStatement('PRAGMA foreign_keys = ON');
+      await walDb.customStatement('PRAGMA busy_timeout = 5000');
+      await walDb.customStatement('PRAGMA journal_mode = WAL');
+
+      final diagnostics = await walSync.diagnostics();
+
+      expect(diagnostics.pragmas['journal_mode'], 'wal');
+      expect(diagnostics.pragmas['foreign_keys'], '1');
+      expect(diagnostics.pragmas['busy_timeout'], '5000');
+      expect(diagnostics.warnings, isEmpty);
     });
   });
 }
