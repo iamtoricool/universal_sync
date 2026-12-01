@@ -48,8 +48,11 @@ final class UniversalSync<DB extends GeneratedDatabase> {
       emit: _emit,
       onWrite: _scheduleAutoDrain,
     );
-    _sessionSub = session.userIdChanges.listen(_onUserChanged);
     _events = StreamController<SyncEvent>.broadcast(onListen: _flushOpenEvents);
+    // The session listener is attached by [_attachSession] only after a
+    // successful validation: a listener attached here would outlive a failed
+    // open() (the caller never receives the instance) and a later user switch
+    // would purge durable sync state through an unreachable object.
   }
 
   /// Installs the sync schema, validates entities and capabilities, and
@@ -117,9 +120,20 @@ final class UniversalSync<DB extends GeneratedDatabase> {
 
     // Validate before recovering leases: the lease recovery runs generated
     // queries over every column, so it must not run against a mismatched table.
-    await sync._validateOpen();
-    await journal.recoverLeases();
-    await sync._detectCascadeWarnings();
+    // Any failure after construction must not leak a live, unreachable
+    // instance, so tear it down before rethrowing.
+    try {
+      await sync._validateOpen();
+      await journal.recoverLeases();
+      await sync._detectCascadeWarnings();
+    } catch (_) {
+      await sync._abortOpen();
+      rethrow;
+    }
+    // Only a fully validated instance subscribes to the session; a listener
+    // attached earlier would survive a failed open() and could purge durable
+    // sync state when the user switches later.
+    sync._attachSession();
     return sync;
   }
 
@@ -737,8 +751,8 @@ final class UniversalSync<DB extends GeneratedDatabase> {
     await _sessionSub?.cancel();
     await journal.releaseAllLeases();
     await transport.close();
-    await _events.close();
-    await _statusController.close();
+    if (!_events.isClosed) await _events.close();
+    if (!_statusController.isClosed) await _statusController.close();
   }
 
   // ── Drain internals ───────────────────────────────────────────────────────
@@ -1309,6 +1323,25 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   void _setStatus(SyncStatus status) {
     _status = status;
     if (!_statusController.isClosed) _statusController.add(status);
+  }
+
+  /// Subscribes to the session once validation has passed.
+  void _attachSession() {
+    _sessionSub = session.userIdChanges.listen(_onUserChanged);
+  }
+
+  /// Tears down an instance that [open] constructed but will not return.
+  ///
+  /// A failed [open] leaves the caller no handle, so any live listener or open
+  /// controller would be unreachable. Cancelling the session listener prevents
+  /// a later user switch from purging durable sync state through this orphan.
+  Future<void> _abortOpen() async {
+    await _sessionSub?.cancel();
+    _sessionSub = null;
+    _debounce?.cancel();
+    _debounce = null;
+    if (!_events.isClosed) await _events.close();
+    if (!_statusController.isClosed) await _statusController.close();
   }
 
   void _onUserChanged(String? userId) {

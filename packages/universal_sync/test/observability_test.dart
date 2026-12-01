@@ -52,6 +52,35 @@ Future<void> _twoInboundCascades(TestDatabase db) async {
   );
 }
 
+/// Counts `us_outbox` rows directly, independent of any engine instance.
+Future<int> _outboxCount(TestDatabase db) async {
+  final rows = await db.customSelect('SELECT COUNT(*) AS n FROM us_outbox').get();
+  return rows.first.read<int>('n');
+}
+
+/// A session whose user id can be changed from a test.
+final class _ControllableSession implements SyncSession {
+  _ControllableSession(this._userId);
+
+  final StreamController<String?> _changes = StreamController<String?>.broadcast();
+
+  String? _userId;
+
+  @override
+  String? get userId => _userId;
+
+  @override
+  Stream<String?> get userIdChanges => _changes.stream;
+
+  /// Emits a new user id (or `null` on sign-out).
+  void changeTo(String? userId) {
+    _userId = userId;
+    _changes.add(userId);
+  }
+
+  Future<void> close() => _changes.close();
+}
+
 void main() {
   group('ON DELETE CASCADE detection at open()', () {
     test('warns when a synced table declares an outbound cascade', () async {
@@ -266,6 +295,105 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(rig.sync.status, SyncStatus.idle);
       expect(statuses, isNot(contains(SyncStatus.schemaError)));
+    });
+
+    test('a failed open leaves no session listener and never purges state', () async {
+      final db = TestDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final session = _ControllableSession('alice');
+      addTearDown(session.close);
+
+      // Seed durable sync state: one pending outbox row.
+      await db.select(db.tasks).get();
+      await db
+          .into(db.tasks)
+          .insert(
+            TasksCompanion.insert(
+              id: 't1',
+              title: 'v1',
+              updatedAt: DateTime.utc(2026),
+              userId: const Value('alice'),
+            ),
+          );
+      final seed = await UniversalSync.open<TestDatabase>(
+        database: db,
+        entities: <SyncEntityBase>[tasksEntity(db)],
+        transport: FakeTransport(),
+        session: session,
+        options: SyncOptions(
+          clock: TestClock(DateTime.utc(2026)),
+          purgeOnUserChange: false,
+        ),
+      );
+      await seed
+          .table(tasksEntity(db))
+          .create(
+            TasksCompanion.insert(id: 't2', title: 'v2', updatedAt: DateTime.utc(2026)),
+          );
+      await seed.dispose();
+      expect(await _outboxCount(db), 1);
+
+      // A failed open must not attach a session listener.
+      final normal = tasksEntity(db);
+      final broken = SyncEntity<Tasks, Task, String>(
+        table: db.tasks,
+        keyColumns: const ['id'],
+        keyOf: normal.keyOf,
+        whereKey: normal.whereKey,
+        encode: normal.encode,
+        decode: normal.decode,
+        keyParts: normal.keyParts,
+        keyFromParts: normal.keyFromParts,
+        expectedColumns: const ['not_a_column'],
+      );
+      await expectLater(
+        UniversalSync.open<TestDatabase>(
+          database: db,
+          entities: <SyncEntityBase>[broken],
+          transport: FakeTransport(),
+          session: session,
+          options: SyncOptions(clock: TestClock(DateTime.utc(2026))),
+        ),
+        throwsA(isA<SyncSchemaMismatch>()),
+      );
+
+      // Switching users afterwards must not purge through the orphaned engine.
+      session.changeTo('bob');
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(await _outboxCount(db), 1);
+    });
+
+    test('a successful open still purges on user change', () async {
+      final db = TestDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final session = _ControllableSession('alice');
+      addTearDown(session.close);
+      final sync = await UniversalSync.open<TestDatabase>(
+        database: db,
+        entities: <SyncEntityBase>[tasksEntity(db)],
+        transport: FakeTransport(),
+        session: session,
+        options: SyncOptions(
+          clock: TestClock(DateTime.utc(2026)),
+          autoDrain: false,
+        ),
+      );
+      addTearDown(sync.dispose);
+
+      await sync
+          .table(tasksEntity(db))
+          .create(
+            TasksCompanion.insert(id: 't1', title: 'v1', updatedAt: DateTime.utc(2026)),
+          );
+      expect(await _outboxCount(db), 1);
+
+      session.changeTo('bob');
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(await _outboxCount(db), 0);
     });
   });
 
