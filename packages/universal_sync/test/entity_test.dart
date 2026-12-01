@@ -28,6 +28,36 @@ void main() {
     expect(entity.expectedColumns, containsAll(['id', 'title', 'updated_at']));
   });
 
+  test('entity ref forwards the column wire-kind map', () {
+    // Hand-written adapters may omit it, so the default stays empty.
+    expect(entity.ref.columns, isEmpty);
+
+    final kinded = SyncEntity<Tasks, Task, String>(
+      table: db.tasks,
+      keyColumns: entity.keyColumns,
+      keyOf: entity.keyOf,
+      whereKey: entity.whereKey,
+      encode: entity.encode,
+      decode: entity.decode,
+      keyParts: entity.keyParts,
+      keyFromParts: entity.keyFromParts,
+      updatedAtColumn: 'updated_at',
+      ownerColumn: 'user_id',
+      serverManagedColumns: const {'updated_at'},
+      columns: const {
+        'id': SyncColumnKind.text,
+        'title': SyncColumnKind.text,
+        'done': SyncColumnKind.boolean,
+        'updated_at': SyncColumnKind.dateTime,
+      },
+    );
+
+    expect(kinded.ref.columns['done'], SyncColumnKind.boolean);
+    expect(kinded.ref.columns['updated_at'], SyncColumnKind.dateTime);
+    // Identity is unchanged by descriptive metadata.
+    expect(kinded.ref, entity.ref);
+  });
+
   test('key codec is canonical, stable and compact', () {
     final a = entity.keyHashOfParts(['t1']);
     final b = entity.keyHashOfParts(['t1']);

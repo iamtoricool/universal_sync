@@ -2,6 +2,7 @@ import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:test/test.dart';
 import 'package:universal_sync/testing.dart';
+import 'package:universal_sync/universal_sync.dart' show SyncColumnKind;
 
 import 'package:universal_sync_example/db.dart';
 import 'package:universal_sync_example/db.usync.dart';
@@ -77,5 +78,19 @@ void main() {
     expect(tasks.ref.updatedAtColumn, 'updated_at');
     expect(tasks.ref.ownerColumn, 'user_id');
     expect(tasks.ref.serverManagedColumns, {'updated_at'});
+    // The generator emits a wire kind per column so adapters never hand-map
+    // Drift types (PLAN §4.2).
+    expect(tasks.ref.columns, {
+      'id': SyncColumnKind.text,
+      'title': SyncColumnKind.text,
+      'done': SyncColumnKind.boolean,
+      'user_id': SyncColumnKind.text,
+      'updated_at': SyncColumnKind.dateTime,
+    });
+    final notes = entities.firstWhere((e) => e.ref.table == 'notes');
+    expect(notes.ref.columns, {
+      'id': SyncColumnKind.integer,
+      'note_body': SyncColumnKind.text,
+    });
   });
 }

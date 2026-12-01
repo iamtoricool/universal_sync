@@ -8,6 +8,7 @@ final class SyncEntityRef {
     this.updatedAtColumn,
     this.ownerColumn,
     this.deletedAtColumn,
+    this.columns = const {},
     this.serverManagedColumns = const {},
   });
 
@@ -20,6 +21,19 @@ final class SyncEntityRef {
   final String? updatedAtColumn;
   final String? ownerColumn;
   final String? deletedAtColumn;
+
+  /// Wire kind per SQL column name, so adapters never hand-map Drift types.
+  ///
+  /// Generated adapters populate this from the Drift schema; hand-written
+  /// entities may leave it empty. Absent entries simply carry no kind hint.
+  ///
+  /// Deliberately excluded from [==] and [hashCode]: they identify *which*
+  /// entity is addressed (table plus the columns the engine routes on), while
+  /// this map is descriptive metadata whose presence varies between
+  /// hand-written and generated adapters. Including it would make two refs to
+  /// the same entity unequal depending only on how the adapter was authored,
+  /// breaking registry lookups and cached cursors.
+  final Map<String, SyncColumnKind> columns;
 
   /// Columns the server owns; omitted from push payloads and required in acks.
   final Set<String> serverManagedColumns;

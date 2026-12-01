@@ -48,6 +48,13 @@ SyncEntity<Tasks, Task, String> tasksSyncEntity(AppDatabase db) {
     ownerColumn: db.tasks.userId.name,
     stampOwner: (companion, owner) => (companion as TasksCompanion).copyWith(userId: Value(owner)),
     serverManagedColumns: {db.tasks.updatedAt.name},
+    columns: {
+      db.tasks.id.name: SyncColumnKind.text,
+      db.tasks.title.name: SyncColumnKind.text,
+      db.tasks.done.name: SyncColumnKind.boolean,
+      db.tasks.userId.name: SyncColumnKind.text,
+      db.tasks.updatedAt.name: SyncColumnKind.dateTime,
+    },
     expectedColumns: [for (final column in db.tasks.$columns) column.name],
   );
 }
@@ -77,6 +84,10 @@ SyncEntity<Notes, Note, int> notesSyncEntity(AppDatabase db) {
     keyParts: (key) => <Object?>[key],
     keyFromParts: (parts) => parts.first as int,
     keyPartsFromRow: (json) => <Object?>[json[db.notes.id.name]],
+    columns: {
+      db.notes.id.name: SyncColumnKind.integer,
+      db.notes.body.name: SyncColumnKind.text,
+    },
     expectedColumns: [for (final column in db.notes.$columns) column.name],
   );
 }
@@ -106,6 +117,10 @@ SyncEntity<Activities, Activity, String> activitiesSyncEntity(AppDatabase db) {
     keyParts: (key) => <Object?>[key],
     keyFromParts: (parts) => parts.first as String,
     keyPartsFromRow: (json) => <Object?>[json[db.activities.id.name]],
+    columns: {
+      db.activities.id.name: SyncColumnKind.text,
+      db.activities.label.name: SyncColumnKind.text,
+    },
     expectedColumns: [for (final column in db.activities.$columns) column.name],
   );
 }

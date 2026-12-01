@@ -541,6 +541,31 @@ void main() {
       expect(await tasks.query().get(), isEmpty);
     });
 
+    test('logout is purge(localData: true)', () async {
+      await tasks.create(
+        TasksCompanion.insert(id: 't1', title: 'v1', updatedAt: clock.now()),
+      );
+      await sync.drain();
+      await tasks.remove('t1');
+      await sync.drain();
+      // A pending change that was never pushed proves the outbox is cleared.
+      await tasks.create(
+        TasksCompanion.insert(id: 't2', title: 'queued', updatedAt: clock.now()),
+      );
+
+      final before = await sync.diagnostics();
+      expect(before.pending, greaterThan(0));
+      expect(before.tombstones, greaterThan(0));
+      expect(await tasks.query().get(), isNotEmpty);
+
+      await sync.logout();
+
+      final after = await sync.diagnostics();
+      expect(after.pending, 0);
+      expect(after.tombstones, 0);
+      expect(await tasks.query().get(), isEmpty);
+    });
+
     test('markDirty picks up a row written by an existing DAO', () async {
       await db
           .into(db.tasks)

@@ -17,4 +17,18 @@ void main() {
     // Drift's own naming annotations must be honoured, not re-pluralized.
     expect(source, contains('SyncEntity<Activities, Activity, String>'));
   });
+
+  test('the generated file emits a wire kind per column', () {
+    final source = File('lib/db.usync.dart').readAsStringSync();
+    for (final kind in [
+      'SyncColumnKind.text',
+      'SyncColumnKind.integer',
+      'SyncColumnKind.boolean',
+      'SyncColumnKind.dateTime',
+    ]) {
+      expect(source, contains(kind), reason: 'missing $kind');
+    }
+    expect(source, contains('db.tasks.done.name: SyncColumnKind.boolean'));
+    expect(source, contains('db.tasks.updatedAt.name: SyncColumnKind.dateTime'));
+  });
 }

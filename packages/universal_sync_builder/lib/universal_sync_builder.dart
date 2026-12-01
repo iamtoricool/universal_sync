@@ -392,6 +392,17 @@ final class _Entity {
       final columns = serverManagedColumns.map((name) => '$t.$name.name').join(', ');
       b.writeln('    serverManagedColumns: {$columns},');
     }
+    final kinded = [
+      for (final column in columns)
+        if (column.wireKind case final kind?) '$t.${column.dartName}.name: SyncColumnKind.$kind',
+    ];
+    if (kinded.isNotEmpty) {
+      b.writeln('    columns: {');
+      for (final entry in kinded) {
+        b.writeln('      $entry,');
+      }
+      b.writeln('    },');
+    }
     b.writeln(
       '    expectedColumns: '
       '[for (final column in $t.\$columns) column.name],',
@@ -407,6 +418,24 @@ final class _Column {
 
   final String dartName;
   final String type;
+
+  /// Wire kind emitted into `SyncEntityRef.columns`, or `null` when the type
+  /// has no v1 kind.
+  ///
+  /// The generator deliberately does not import `package:universal_sync`
+  /// (it is only a dev dependency), so this returns the `SyncColumnKind` case
+  /// name and the emitted code spells `SyncColumnKind.<name>`. Only the five
+  /// types the generator supports in v1 map to a kind. Blob columns already
+  /// fail with a diagnostic; enum/converter columns and other unsupported
+  /// types carry no kind rather than guessing a wire shape.
+  String? get wireKind => switch (type) {
+    'String' => 'text',
+    'int' => 'integer',
+    'double' => 'real',
+    'bool' => 'boolean',
+    'DateTime' => 'dateTime',
+    _ => null,
+  };
 }
 
 final class _SyncableError implements Exception {

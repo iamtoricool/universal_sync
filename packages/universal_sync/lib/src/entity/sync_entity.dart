@@ -58,6 +58,7 @@ final class SyncEntity<Tbl extends Table, Row extends DataClass, Key extends Obj
     this.stampUpdatedAt,
     this.stampOwner,
     this.serverManagedColumns = const {},
+    this.columns = const {},
     this.expectedColumns = const [],
   });
 
@@ -98,6 +99,10 @@ final class SyncEntity<Tbl extends Table, Row extends DataClass, Key extends Obj
 
   final Set<String> serverManagedColumns;
 
+  /// Wire kind per SQL column name. Generated adapters populate this so
+  /// adapters never hand-map Drift types; hand-written entities may omit it.
+  final Map<String, SyncColumnKind> columns;
+
   /// Column names the generator expects in the physical table. Used by
   /// `open()` to fail fast on schema drift.
   @override
@@ -109,6 +114,7 @@ final class SyncEntity<Tbl extends Table, Row extends DataClass, Key extends Obj
     primaryKey: keyColumns,
     updatedAtColumn: updatedAtColumn,
     ownerColumn: ownerColumn,
+    columns: columns,
     serverManagedColumns: serverManagedColumns,
   );
 
