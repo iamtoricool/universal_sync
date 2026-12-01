@@ -188,6 +188,11 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   /// includes [SyncSchemaWarning]s for `ON DELETE CASCADE` foreign keys and, on
   /// failure, the [SyncSchemaMismatchEvent] that precedes the thrown error.
   ///
+  /// A successful [open] also replays those warnings on the returned instance's
+  /// [events] stream. A caller that subscribes to **both** this stream and the
+  /// instance's [events] will therefore see each open-time warning twice; pick
+  /// one, or de-duplicate by [SyncEvent.at] and [SyncSchemaWarning.table].
+  ///
   /// Process-wide: this is a single static stream shared by every [open] call
   /// in the isolate. It is never closed by [dispose] (there is no instance to
   /// own it), so subscribers should cancel their own subscriptions when done.

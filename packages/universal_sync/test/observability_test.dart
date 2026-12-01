@@ -72,6 +72,9 @@ final class _ControllableSession implements SyncSession {
   @override
   Stream<String?> get userIdChanges => _changes.stream;
 
+  /// Whether anything is currently subscribed (mirrors `StreamController`).
+  bool get hasListener => _changes.hasListener;
+
   /// Emits a new user id (or `null` on sign-out).
   void changeTo(String? userId) {
     _userId = userId;
@@ -144,6 +147,32 @@ void main() {
         warnings.map((w) => w.referencedTable).toSet(),
         {'children', 'attachments'},
       );
+    });
+
+    test('open-time warnings are also replayed on instance events', () async {
+      // A caller listening to both openEvents and the instance's events sees
+      // each open-time warning twice; the doc comment says so explicitly.
+      final openSeen = <SyncSchemaWarning>[];
+      final openSub = UniversalSync.openEvents
+          .where((e) => e is SyncSchemaWarning)
+          .cast<SyncSchemaWarning>()
+          .listen(openSeen.add);
+      addTearDown(openSub.cancel);
+
+      final rig = await TestRig.create(prepare: _outboundCascade);
+      addTearDown(rig.dispose);
+
+      final instanceSeen = <SyncSchemaWarning>[];
+      final instanceSub = rig.sync.events
+          .where((e) => e is SyncSchemaWarning)
+          .cast<SyncSchemaWarning>()
+          .listen(instanceSeen.add);
+      addTearDown(instanceSub.cancel);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(openSeen, hasLength(1));
+      expect(instanceSeen, hasLength(1));
+      expect(openSeen.single.table, instanceSeen.single.table);
     });
 
     test('a table without cascades produces no warning', () async {
@@ -356,6 +385,9 @@ void main() {
         ),
         throwsA(isA<SyncSchemaMismatch>()),
       );
+
+      // The failed open must never have subscribed to the session stream.
+      expect(session.hasListener, isFalse);
 
       // Switching users afterwards must not purge through the orphaned engine.
       session.changeTo('bob');
