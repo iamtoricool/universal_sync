@@ -1399,14 +1399,16 @@ final class UniversalSync<DB extends GeneratedDatabase> {
       // `owner` is the table that declares the constraint, so two different
       // child tables referencing the same synced table stay distinct.
       if (!seen.add('$owner|${fk.referencedTable}|${fk.fromColumn}')) return;
-      final direction = inbound
-          ? 'deleting ${fk.referencedTable} cascades into $table'
-          : 'deleting a row cascaded from ${fk.referencedTable}';
+      // For an outbound cascade the "other" table is the one the synced table
+      // points at. For an inbound cascade it is the declaring child table, so
+      // `table` and `referencedTable` stay distinct and the child is named.
+      final other = inbound ? owner : fk.referencedTable;
+      final direction = inbound ? 'deleting $table cascades into $owner' : 'deleting a row cascaded from $other';
       warnings.add(
         SyncSchemaWarning(
           at: _now,
           table: table,
-          referencedTable: fk.referencedTable,
+          referencedTable: other,
           action: fk.onDelete,
           message:
               'Table "$table" participates in ON DELETE CASCADE ($direction). '

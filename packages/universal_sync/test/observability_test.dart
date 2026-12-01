@@ -37,6 +37,21 @@ Future<void> _inboundCascade(TestDatabase db) async {
   );
 }
 
+/// Adds two distinct non-synced tables that both cascade into `tasks`.
+Future<void> _twoInboundCascades(TestDatabase db) async {
+  await db.select(db.tasks).get();
+  await db.customStatement(
+    'CREATE TABLE children ('
+    'id TEXT PRIMARY KEY, '
+    'task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE)',
+  );
+  await db.customStatement(
+    'CREATE TABLE attachments ('
+    'id TEXT PRIMARY KEY, '
+    'task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE)',
+  );
+}
+
 void main() {
   group('ON DELETE CASCADE detection at open()', () {
     test('warns when a synced table declares an outbound cascade', () async {
@@ -74,7 +89,12 @@ void main() {
       expect(rig.sync.schemaWarnings, hasLength(1));
       final warning = rig.sync.schemaWarnings.single;
       expect(warning.table, 'tasks');
-      expect(warning.message, contains('cascades into tasks'));
+      // The declaring child table must be identifiable, not collapsed into the
+      // synced table itself.
+      expect(warning.referencedTable, 'children');
+      expect(warning.referencedTable, isNot(warning.table));
+      expect(warning.message, contains('tasks cascades into children'));
+      expect(warning.message, isNot(contains('tasks cascades into tasks')));
 
       final buffered = <SyncEvent>[];
       final sub = rig.sync.events.listen(buffered.add);
@@ -82,6 +102,19 @@ void main() {
       await Future<void>.delayed(Duration.zero);
 
       expect(buffered.whereType<SyncSchemaWarning>(), hasLength(1));
+    });
+
+    test('two child tables cascading into the same synced table stay distinct', () async {
+      final rig = await TestRig.create(prepare: _twoInboundCascades);
+      addTearDown(rig.dispose);
+
+      final warnings = rig.sync.schemaWarnings;
+      expect(warnings, hasLength(2));
+      expect(warnings.every((w) => w.table == 'tasks'), isTrue);
+      expect(
+        warnings.map((w) => w.referencedTable).toSet(),
+        {'children', 'attachments'},
+      );
     });
 
     test('a table without cascades produces no warning', () async {
