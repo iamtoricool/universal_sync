@@ -445,11 +445,15 @@ final class UniversalSync<DB extends GeneratedDatabase> {
     }
 
     switch (bootstrapPolicy) {
+      // Cancellation is honoured before the policy commits anything: a
+      // cancelled first run must be replayable, not silently recorded.
       case SkipBootstrap():
+        if (cancel?.isCancelled ?? false) return const SyncReport();
         await _markBootstrapDone();
         return const SyncReport();
 
       case ServerWinsBootstrap():
+        if (cancel?.isCancelled ?? false) return const SyncReport();
         await db.transaction(() async {
           await journal.resetCursors();
           await schema.setMetaValue('bootstrap_done', '1');
@@ -652,16 +656,16 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   Future<int> discardParked() => journal.discardParked();
 
   Future<void> purge({bool localData = false}) async {
-    await journal.purgeAll();
-    if (localData) {
-      for (final adapter in entities) {
-        await adapter.deleteAllLocal(db);
-      }
-    }
-    // Reset the first-run policy *and* its resume position: the queued
-    // uploads were just discarded, so a stale marker would silently skip
-    // rows on the next bootstrap (for example after a user change).
+    // One transaction covers the journal wipe, the optional local deletes and
+    // the bootstrap bookkeeping: a crash midway must not leave the outbox
+    // empty while `bootstrap_progress` still claims rows were uploaded.
     await db.transaction(() async {
+      await journal.purgeAll();
+      if (localData) {
+        for (final adapter in entities) {
+          await adapter.deleteAllLocal(db);
+        }
+      }
       await schema.setMetaValue('bootstrap_done', '0');
       await schema.setMetaValue(_bootstrapProgressKey, '');
     });

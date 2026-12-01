@@ -396,6 +396,46 @@ void main() {
     expect(report.coalesced, 1);
     expect(await sync.schema.metaValue('bootstrap_done'), isNot('1'));
     expect(await sync.schema.metaValue('bootstrap_progress'), contains('"entity":"notes"'));
+
+    // A later, uncancelled call resumes and completes the run.
+    expect((await sync.bootstrap()).coalesced, 0, reason: 'notes has no rows');
+    expect(await sync.schema.metaValue('bootstrap_done'), '1');
+    expect(await sync.schema.metaValue('bootstrap_progress'), '');
+    expect(await outboxSnapshot(db), hasLength(1));
+  });
+
+  test('SkipBootstrap honours cancellation before recording completion', () async {
+    final rig = await TestRig.create(bootstrap: const SkipBootstrap());
+    addTearDown(rig.dispose);
+
+    final token = SyncCancelToken()..cancel();
+    await rig.sync.bootstrap(cancel: token);
+
+    expect(await rig.sync.schema.metaValue('bootstrap_done'), isNot('1'));
+
+    // The next uncancelled call performs the policy.
+    await rig.sync.bootstrap();
+    expect(await rig.sync.schema.metaValue('bootstrap_done'), '1');
+  });
+
+  test('ServerWinsBootstrap honours cancellation before resetting cursors', () async {
+    final rig = await TestRig.create(bootstrap: const ServerWinsBootstrap());
+    addTearDown(rig.dispose);
+    await rig.sync.journal.setCursor('tasks', const OpaqueCursor('42'));
+
+    final token = SyncCancelToken()..cancel();
+    await rig.sync.bootstrap(cancel: token);
+
+    expect(await rig.sync.schema.metaValue('bootstrap_done'), isNot('1'));
+    expect(
+      await rig.sync.journal.cursorFor('tasks'),
+      isA<OpaqueCursor>(),
+      reason: 'a cancelled run must not reset pull cursors',
+    );
+
+    await rig.sync.bootstrap();
+    expect(await rig.sync.journal.cursorFor('tasks'), isNull);
+    expect(await rig.sync.schema.metaValue('bootstrap_done'), '1');
   });
 
   test('a chunk size below one still makes progress', () async {
