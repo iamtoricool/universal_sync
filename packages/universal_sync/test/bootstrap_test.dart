@@ -77,6 +77,10 @@ final class _InterruptingEntity implements SyncEntityBase {
   int? failAtKeyCall;
   int _keyCalls = 0;
 
+  /// Invoked with the call index before each key derivation. Tests use it to
+  /// cancel a token partway through a run.
+  void Function(int call)? onKeyCall;
+
   @override
   SyncEntityRef get ref => _inner.ref;
 
@@ -85,7 +89,9 @@ final class _InterruptingEntity implements SyncEntityBase {
 
   @override
   List<Object?> keyPartsFromJsonRow(Map<String, Object?> row) {
-    if (failAtKeyCall != null && _keyCalls++ >= failAtKeyCall!) {
+    final call = _keyCalls++;
+    onKeyCall?.call(call);
+    if (failAtKeyCall != null && call >= failAtKeyCall!) {
       throw StateError('process killed mid-bootstrap');
     }
     return _inner.keyPartsFromJsonRow(row);
@@ -311,6 +317,85 @@ void main() {
     final resumed = await harness.sync.bootstrap();
     expect(resumed.coalesced, 8);
     expect(await harness.sync.schema.metaValue('bootstrap_done'), '1');
+  });
+
+  test('cancelling between chunks keeps committed chunks but not completion', () async {
+    final harness = await _BootstrapHarness.create(rows: 4);
+    addTearDown(harness.dispose);
+
+    // Cancel while enqueuing the first chunk (chunk size 2). That chunk still
+    // commits — cancellation is checked between chunks, like drain() — but the
+    // run must stop instead of working through the remaining rows.
+    final token = SyncCancelToken();
+    harness.tasks.onKeyCall = (call) {
+      if (call == 0) token.cancel();
+    };
+
+    final report = await harness.sync.bootstrap(cancel: token);
+
+    expect(report.coalesced, 2, reason: 'only the first chunk committed');
+    expect(await harness.sync.schema.metaValue('bootstrap_done'), isNot('1'));
+    expect(await harness.sync.schema.metaValue('bootstrap_progress'), isNotEmpty);
+    expect(await outboxSnapshot(harness.db), hasLength(2));
+  });
+
+  test('a cancelled run over empty entities is not recorded as done', () async {
+    // Cancelled from the start with nothing to upload: the loop body never
+    // runs, so only the trailing guard can keep the run resumable.
+    final harness = await _BootstrapHarness.create(rows: 0);
+    addTearDown(harness.dispose);
+
+    final token = SyncCancelToken()..cancel();
+    final report = await harness.sync.bootstrap(cancel: token);
+
+    expect(report.coalesced, 0);
+    expect(await harness.sync.schema.metaValue('bootstrap_done'), isNot('1'));
+
+    // An uncancelled rerun does complete.
+    expect((await harness.sync.bootstrap()).coalesced, 0);
+    expect(await harness.sync.schema.metaValue('bootstrap_done'), '1');
+  });
+
+  test('cancellation is observed on a trailing empty entity', () async {
+    // The tasks entity has one row and the notes entity is empty, so the notes
+    // iteration runs with an empty body after the cancel lands.
+    final db = TestDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    await db
+        .into(db.tasks)
+        .insert(
+          TasksCompanion.insert(
+            id: 't001',
+            title: 'only task',
+            updatedAt: DateTime.utc(2025),
+          ),
+        );
+    final tasks = _InterruptingEntity(tasksEntity(db));
+    final sync = await UniversalSync.open<TestDatabase>(
+      database: db,
+      entities: <SyncEntityBase>[tasks, notesEntity(db)],
+      transport: FakeTransport(),
+      options: SyncOptions(
+        clock: TestClock(DateTime.utc(2026)),
+        backoff: const FixedBackoff(Duration.zero),
+        bootstrapChunkSize: 2,
+      ),
+      bootstrap: const UploadLocal(),
+    );
+    addTearDown(sync.dispose);
+
+    final token = SyncCancelToken();
+    tasks.onKeyCall = (call) {
+      if (call == 0) token.cancel();
+    };
+
+    final report = await sync.bootstrap(cancel: token);
+
+    // The task chunk commits, but the empty notes entity must not turn the
+    // cancelled run into a finished one.
+    expect(report.coalesced, 1);
+    expect(await sync.schema.metaValue('bootstrap_done'), isNot('1'));
+    expect(await sync.schema.metaValue('bootstrap_progress'), contains('"entity":"notes"'));
   });
 
   test('a chunk size below one still makes progress', () async {

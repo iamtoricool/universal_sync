@@ -495,6 +495,12 @@ final class UniversalSync<DB extends GeneratedDatabase> {
 
     var enqueued = 0;
     for (var entityIndex = startEntity; entityIndex < entities.length; entityIndex++) {
+      // Cancellation must stay cooperative even when the remaining entities are
+      // empty: without this check the loop would fall through to
+      // [_markBootstrapDone] and record a cancelled run as completed.
+      if (cancel?.isCancelled ?? false) {
+        return SyncReport(coalesced: enqueued);
+      }
       final adapter = entities[entityIndex];
       final rows = (await adapter.readAllLocal(db)).toList();
       // `readAllLocal` does not promise an order, so sort by the declared
@@ -550,6 +556,13 @@ final class UniversalSync<DB extends GeneratedDatabase> {
         enqueued += chunk.length;
         position = end;
       }
+    }
+
+    // Every remaining entity was empty, so nothing above could observe the
+    // cancellation. A cancelled run must not be recorded as finished, or it
+    // would be indistinguishable from a completed one and unrecoverable.
+    if (cancel?.isCancelled ?? false) {
+      return SyncReport(coalesced: enqueued);
     }
 
     // Every entity was empty, or the position already pointed past the last
