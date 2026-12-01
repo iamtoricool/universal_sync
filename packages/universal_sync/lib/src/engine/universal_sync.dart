@@ -133,7 +133,9 @@ final class UniversalSync<DB extends GeneratedDatabase> {
     // Only a fully validated instance subscribes to the session; a listener
     // attached earlier would survive a failed open() and could purge durable
     // sync state when the user switches later.
-    sync._attachSession();
+    // A user change during the awaits above has no subscriber yet (a broadcast
+    // stream drops it), so reconcile once the listener is attached.
+    await sync._attachSession();
     return sync;
   }
 
@@ -1331,8 +1333,20 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   }
 
   /// Subscribes to the session once validation has passed.
-  void _attachSession() {
+  ///
+  /// Also reconciles a change that fired during `open()`: `open` awaits
+  /// validation, lease recovery and cascade detection before attaching, and a
+  /// broadcast [SyncSession.userIdChanges] delivers nothing with no listener.
+  /// Re-reading [SyncSession.userId] here catches that window and runs the
+  /// `purgeOnUserChange` path, which would otherwise be skipped and leave the
+  /// previous user's unsynced writes queued under the new session.
+  Future<void> _attachSession() async {
     _sessionSub = session.userIdChanges.listen(_onUserChanged);
+    final current = session.userId;
+    if (current != _lastUser) {
+      _lastUser = current;
+      if (options.purgeOnUserChange) await purge();
+    }
   }
 
   /// Tears down an instance that [open] constructed but will not return.
