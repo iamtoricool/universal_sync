@@ -95,6 +95,14 @@ const List<String> kSyncSchemaSql = [
     ON us_dead_letters(failed_at)''',
 ];
 
+/// Quotes a SQLite identifier for use in a statement.
+///
+/// Table names come from generated code but may still contain spaces or
+/// reserved words. Doubling embedded double quotes makes the identifier safe
+/// inside a double-quoted string, so `PRAGMA` arguments cannot be broken by
+/// the name.
+String quoteIdentifier(String name) => '"${name.replaceAll('"', '""')}"';
+
 /// One row of `PRAGMA foreign_key_list(<table>)`.
 final class ForeignKeyRef {
   const ForeignKeyRef({
@@ -257,7 +265,7 @@ final class SyncSchema {
   }
 
   Future<Set<String>> _columnsOf(String table) async {
-    final rows = await db.customSelect('PRAGMA table_info($table)').get();
+    final rows = await db.customSelect('PRAGMA table_info(${quoteIdentifier(table)})').get();
     return rows.map((row) => row.read<String>('name')).toSet();
   }
 
@@ -311,7 +319,7 @@ final class SyncSchema {
   /// catalog. A table with no foreign keys (or that does not exist) yields an
   /// empty list rather than throwing.
   Future<List<ForeignKeyRef>> foreignKeysOf(String table) async {
-    final rows = await db.customSelect('PRAGMA foreign_key_list($table)').get();
+    final rows = await db.customSelect('PRAGMA foreign_key_list(${quoteIdentifier(table)})').get();
     return [
       for (final row in rows)
         ForeignKeyRef(

@@ -93,8 +93,8 @@ void main() {
       // synced table itself.
       expect(warning.referencedTable, 'children');
       expect(warning.referencedTable, isNot(warning.table));
-      expect(warning.message, contains('tasks cascades into children'));
-      expect(warning.message, isNot(contains('tasks cascades into tasks')));
+      expect(warning.message, contains('"tasks" cascades into "children"'));
+      expect(warning.message, isNot(contains('"tasks" cascades into "tasks"')));
 
       final buffered = <SyncEvent>[];
       final sub = rig.sync.events.listen(buffered.add);
@@ -158,6 +158,33 @@ void main() {
 
       // A table with no foreign keys yields an empty list, not an error.
       expect(await schema.foreignKeysOf('parents'), isEmpty);
+    });
+
+    test('quoteIdentifier doubles embedded quotes', () {
+      expect(quoteIdentifier('tasks'), '"tasks"');
+      expect(quoteIdentifier('weird name'), '"weird name"');
+      expect(quoteIdentifier('a"b'), '"a""b"');
+    });
+
+    test('pragma scans survive table names with spaces and reserved words', () async {
+      final db = TestDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      await db.select(db.tasks).get();
+      // A quoted, space-containing name plus a reserved word would break an
+      // unquoted PRAGMA argument.
+      await db.customStatement('CREATE TABLE "order items"(id TEXT PRIMARY KEY)');
+      await db.customStatement('CREATE TABLE "group"(id TEXT PRIMARY KEY)');
+      await db.customStatement(
+        'CREATE TABLE "order items detail"('
+        'id TEXT PRIMARY KEY, '
+        'item_id TEXT REFERENCES "order items"(id) ON DELETE CASCADE, '
+        'task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE)',
+      );
+      final schema = await SyncSchema.install(db);
+
+      final refs = await schema.foreignKeysOf('order items detail');
+      expect(refs.where((r) => r.cascadesOnDelete), hasLength(2));
+      expect(await schema.foreignKeysOf('order items'), isEmpty);
     });
   });
 

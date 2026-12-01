@@ -173,6 +173,10 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   /// Survives an unsuccessful [open]: subscribe first, then call [open]. This
   /// includes [SyncSchemaWarning]s for `ON DELETE CASCADE` foreign keys and, on
   /// failure, the [SyncSchemaMismatchEvent] that precedes the thrown error.
+  ///
+  /// Process-wide: this is a single static stream shared by every [open] call
+  /// in the isolate. It is never closed by [dispose] (there is no instance to
+  /// own it), so subscribers should cancel their own subscriptions when done.
   static Stream<SyncEvent> get openEvents => _openEventsController.stream;
 
   static final StreamController<SyncStatus> _openStatusController = StreamController<SyncStatus>.broadcast();
@@ -182,6 +186,9 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   /// Emits [SyncStatus.schemaError] when schema validation fails, before
   /// [open] throws, so a startup indicator can reflect the failure even though
   /// no instance is returned.
+  ///
+  /// Process-wide and never disposed, like [openEvents]; cancel per-call
+  /// subscriptions when finished.
   static Stream<SyncStatus> get openStatus => _openStatusController.stream;
 
   /// Warnings raised while validating the local schema at `open()`.
@@ -1403,7 +1410,9 @@ final class UniversalSync<DB extends GeneratedDatabase> {
       // points at. For an inbound cascade it is the declaring child table, so
       // `table` and `referencedTable` stay distinct and the child is named.
       final other = inbound ? owner : fk.referencedTable;
-      final direction = inbound ? 'deleting $table cascades into $owner' : 'deleting a row cascaded from $other';
+      final direction = inbound
+          ? 'deleting a row in "$table" cascades into "$owner"'
+          : 'deleting a row cascaded from "$other"';
       warnings.add(
         SyncSchemaWarning(
           at: _now,
@@ -1480,7 +1489,7 @@ final class UniversalSync<DB extends GeneratedDatabase> {
     GeneratedDatabase db,
     SyncEntityBase entity,
   ) async {
-    final rows = await db.customSelect('PRAGMA table_info(${entity.ref.table})').get();
+    final rows = await db.customSelect('PRAGMA table_info(${quoteIdentifier(entity.ref.table)})').get();
     final actual = rows.map((row) => row.read<String>('name')).toSet();
     final missing = entity.expectedColumns.where((c) => !actual.contains(c)).toSet();
     if (missing.isNotEmpty) {
