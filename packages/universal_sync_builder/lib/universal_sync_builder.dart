@@ -32,12 +32,12 @@ final class SyncBuilder implements Builder {
     final databases = library.classes.where(_hasSyncDatabase).toList();
     if (databases.isEmpty) return;
 
-    final converterColumns = await _converterColumns(buildStep.resolver, databases);
+    final converted = await converterColumns(buildStep.resolver, databases);
 
     final imports = <String>{};
     final bodies = <String>[];
     for (final database in databases) {
-      final section = _DatabaseGenerator(library, database, converterColumns).generate();
+      final section = _DatabaseGenerator(library, database, converted).generate();
       if (section == null) continue;
       imports.addAll(section.imports);
       bodies.add(section.body);
@@ -591,7 +591,10 @@ String? _rowTypeOf(DartType type) {
 ///   converter explicitly and is used directly.
 ///
 /// Anything that matches neither shape is treated as converter-free.
-Future<Set<(String, String)>> _converterColumns(
+///
+/// Exposed for tests: the detection depends on resolved analyzer types, which
+/// only `resolveSources` with a real `package:drift` can provide.
+Future<Set<(String, String)>> converterColumns(
   Resolver resolver,
   List<ClassElement> databases,
 ) async {
