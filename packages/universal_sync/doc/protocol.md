@@ -38,6 +38,12 @@ adapters may leave it empty, and absent entries simply carry no kind hint.
 `SyncEntityRef` equality and hashing, so two adapters for the same entity
 compare equal regardless of how they were authored.
 
+For the avoidance of doubt, `SyncEntityRef` equality and hashing compare
+`table`, `updatedAtColumn`, `ownerColumn` and `deletedAtColumn` — the fields
+the engine routes on. `primaryKey`, `columns` and `serverManagedColumns` do not
+participate, so two refs to the same table compare equal even if an adapter
+declares its keys or metadata differently.
+
 The v1 code generator emits these kinds, matching the Drift column types it
 supports:
 

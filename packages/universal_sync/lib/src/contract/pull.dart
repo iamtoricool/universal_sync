@@ -1,6 +1,11 @@
 import 'dart:convert';
 
 /// Wire-safe description of a synced entity, generated from the Drift schema.
+///
+/// Equality and hashing compare [table], [updatedAtColumn], [ownerColumn] and
+/// [deletedAtColumn] — the fields the engine routes on. [primaryKey] and the
+/// descriptive metadata ([columns], [serverManagedColumns]) are excluded, so a
+/// hand-written and a generated adapter for the same entity compare equal.
 final class SyncEntityRef {
   const SyncEntityRef({
     required this.table,
@@ -27,12 +32,13 @@ final class SyncEntityRef {
   /// Generated adapters populate this from the Drift schema; hand-written
   /// entities may leave it empty. Absent entries simply carry no kind hint.
   ///
-  /// Deliberately excluded from [==] and [hashCode]: they identify *which*
-  /// entity is addressed (table plus the columns the engine routes on), while
-  /// this map is descriptive metadata whose presence varies between
-  /// hand-written and generated adapters. Including it would make two refs to
-  /// the same entity unequal depending only on how the adapter was authored,
-  /// breaking registry lookups and cached cursors.
+  /// Deliberately excluded from [==] and [hashCode], which compare only
+  /// [table], [updatedAtColumn], [ownerColumn] and [deletedAtColumn]: those
+  /// are the fields the engine routes on, while this map is descriptive
+  /// metadata whose presence varies between hand-written and generated
+  /// adapters. Including it would make two refs to the same entity unequal
+  /// depending only on how the adapter was authored, breaking registry
+  /// lookups and cached cursors.
   final Map<String, SyncColumnKind> columns;
 
   /// Columns the server owns; omitted from push payloads and required in acks.

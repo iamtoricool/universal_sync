@@ -83,6 +83,18 @@ void main() {
       expect(kinded.hashCode, bare.hashCode);
     });
 
+    test('primaryKey is excluded from equality, matching the documented set', () {
+      // Identity is table + updatedAtColumn/ownerColumn/deletedAtColumn only.
+      // Pinned here so the doc comment cannot drift from the implementation.
+      const id = SyncEntityRef(table: 'tasks', primaryKey: ['id']);
+      const composite = SyncEntityRef(
+        table: 'tasks',
+        primaryKey: ['id', 'tenant'],
+      );
+      expect(composite, id);
+      expect(composite.hashCode, id.hashCode);
+    });
+
     test('change carries key, row, delta and idempotency key', () {
       const change = SyncChange(
         sequence: 7,
