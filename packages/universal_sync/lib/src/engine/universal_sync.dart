@@ -671,6 +671,13 @@ final class UniversalSync<DB extends GeneratedDatabase> {
     });
   }
 
+  /// Explicit logout: [`purge(localData: true)`] (PLAN §5.7).
+  ///
+  /// Clears sync state (outbox, cursors, tombstones, conflicts, dead letters,
+  /// `bootstrap_done`) *and* every synced local row, so the next user starts
+  /// from an empty install.
+  Future<void> logout() => purge(localData: true);
+
   Future<void> dispose() async {
     _debounce?.cancel();
     await _sessionSub?.cancel();

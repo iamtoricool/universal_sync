@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Generated adapters emit `SyncEntityRef.columns`, mapping Drift column types to
+  wire kinds: `TextColumn`→`text`, `IntColumn`→`integer`, `RealColumn`→`real`,
+  `BoolColumn`→`boolean`, `DateTimeColumn`→`dateTime`. Blob columns keep failing
+  generation; enum/converter columns carry no kind in v1.
+
 ## 0.1.0
 
 Initial release.

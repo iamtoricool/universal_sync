@@ -2,6 +2,7 @@ import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:test/test.dart';
 import 'package:universal_sync/testing.dart';
+import 'package:universal_sync/universal_sync.dart' show SyncColumnKind;
 
 import 'package:universal_sync_example/db.dart';
 import 'package:universal_sync_example/db.usync.dart';
@@ -77,5 +78,40 @@ void main() {
     expect(tasks.ref.updatedAtColumn, 'updated_at');
     expect(tasks.ref.ownerColumn, 'user_id');
     expect(tasks.ref.serverManagedColumns, {'updated_at'});
+    // The generator emits a wire kind per column so adapters never hand-map
+    // Drift types (PLAN §4.2).
+    expect(tasks.ref.columns, {
+      'id': SyncColumnKind.text,
+      'title': SyncColumnKind.text,
+      'done': SyncColumnKind.boolean,
+      'user_id': SyncColumnKind.text,
+      'updated_at': SyncColumnKind.dateTime,
+    });
+    final notes = entities.firstWhere((e) => e.ref.table == 'notes');
+    expect(notes.ref.columns, {
+      'id': SyncColumnKind.integer,
+      'note_body': SyncColumnKind.text,
+    });
+
+    // Converter/enum columns carry no kind, whichever way they were declared:
+    // the row type is plain String/int, but the converter (or enum encoding) —
+    // not the row type — decides the wire shape.
+    final activities = entities.firstWhere((e) => e.ref.table == 'activities');
+    expect(activities.ref.columns, {
+      'id': SyncColumnKind.text,
+      'label': SyncColumnKind.text,
+    });
+    // Expression getters: text().map(...) and integer().map(...).
+    expect(activities.ref.columns.containsKey('slug'), isFalse);
+    expect(activities.ref.columns.containsKey('weight'), isFalse);
+    // `late final` fields, which induce synthetic getters. `mapped` would
+    // otherwise map to integer and `state` (a textEnum) to text.
+    expect(activities.ref.columns.containsKey('mapped'), isFalse);
+    expect(activities.ref.columns.containsKey('state'), isFalse);
+    // All are still real columns the adapter reads and writes.
+    expect(
+      activities.expectedColumns,
+      containsAll(['slug', 'weight', 'mapped', 'state']),
+    );
   });
 }

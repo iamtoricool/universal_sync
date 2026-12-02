@@ -14,6 +14,53 @@ engine validates what it can and reports `TransportContractViolation` otherwise.
   a protocol error: applying them would null out local columns.
 - Push payloads omit `SyncEntityRef.serverManagedColumns`.
 
+### Entity descriptor
+
+`SyncTransport` receives a `SyncEntityRef` for the entity it is working on, so
+adapters never type table or column names by hand:
+
+```dart
+final class SyncEntityRef {
+  final String table;                                  // SQL table name
+  final List<String> primaryKey;                       // ordered, composite-ready
+  final String? updatedAtColumn;
+  final String? ownerColumn;
+  final String? deletedAtColumn;
+  final Map<String, SyncColumnKind> columns;           // wire kind per column
+  final Set<String> serverManagedColumns;              // omitted from push
+}
+```
+
+`columns` maps each **SQL column name** to the kind of value it carries on the
+wire. Generated adapters populate it from the Drift schema; hand-written
+adapters may leave it empty, and absent entries simply carry no kind hint.
+`columns` is descriptive metadata only — it is deliberately excluded from
+`SyncEntityRef` equality and hashing, so two adapters for the same entity
+compare equal regardless of how they were authored.
+
+For the avoidance of doubt, `SyncEntityRef` equality and hashing compare
+`table`, `updatedAtColumn`, `ownerColumn` and `deletedAtColumn` — the fields
+the engine routes on. `primaryKey`, `columns` and `serverManagedColumns` do not
+participate, so two refs to the same table compare equal even if an adapter
+declares its keys or metadata differently.
+
+The v1 code generator emits these kinds, matching the Drift column types it
+supports:
+
+| Drift column | `SyncColumnKind` | Wire value |
+|---|---|---|
+| `TextColumn` | `text` | JSON string |
+| `IntColumn` | `integer` | JSON number (integer) |
+| `RealColumn` | `real` | JSON number (double) |
+| `BoolColumn` | `boolean` | JSON boolean |
+| `DateTimeColumn` | `dateTime` | ISO-8601 UTC string |
+
+`blob`, `enumName`, `enumIndex` and `json` exist on the enum for hand-written
+adapters and future generator support, but the v1 generator does not emit them:
+blob columns already fail generation with a diagnostic, and enum/converter
+columns are not yet mapped. Treat any kind you do not recognise as opaque and
+pass the value through unchanged.
+
 ## Push
 
 `SyncTransport.push(PushBatch)` receives changes for exactly one entity,

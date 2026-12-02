@@ -64,6 +64,37 @@ void main() {
       expect(a.toString(), contains('tasks'));
     });
 
+    test('columns default to empty and are excluded from equality', () {
+      const bare = SyncEntityRef(table: 'tasks', primaryKey: ['id']);
+      const kinded = SyncEntityRef(
+        table: 'tasks',
+        primaryKey: ['id'],
+        columns: {'id': SyncColumnKind.text, 'done': SyncColumnKind.boolean},
+      );
+
+      expect(bare.columns, isEmpty);
+      expect(kinded.columns, {
+        'id': SyncColumnKind.text,
+        'done': SyncColumnKind.boolean,
+      });
+      // Column metadata is descriptive: adding it must not change identity,
+      // or hand-written and generated adapters could never compare equal.
+      expect(kinded, bare);
+      expect(kinded.hashCode, bare.hashCode);
+    });
+
+    test('primaryKey is excluded from equality, matching the documented set', () {
+      // Identity is table + updatedAtColumn/ownerColumn/deletedAtColumn only.
+      // Pinned here so the doc comment cannot drift from the implementation.
+      const id = SyncEntityRef(table: 'tasks', primaryKey: ['id']);
+      const composite = SyncEntityRef(
+        table: 'tasks',
+        primaryKey: ['id', 'tenant'],
+      );
+      expect(composite, id);
+      expect(composite.hashCode, id.hashCode);
+    });
+
     test('change carries key, row, delta and idempotency key', () {
       const change = SyncChange(
         sequence: 7,

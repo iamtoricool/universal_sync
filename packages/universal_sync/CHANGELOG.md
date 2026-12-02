@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `SyncEntityRef.columns` carries the wire kind per SQL column (`SyncColumnKind`),
+  so adapters never hand-map Drift types. Descriptive metadata only: it is
+  excluded from `SyncEntityRef` equality and hashing.
+- `UniversalSync.logout()` as an explicit alias for `purge(localData: true)`.
+
 ## 0.1.0 — MVP
 
 First working release of the Drift-native sync core.

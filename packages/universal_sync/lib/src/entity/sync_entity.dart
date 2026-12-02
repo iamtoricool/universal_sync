@@ -59,6 +59,7 @@ final class SyncEntity<Tbl extends Table, Row extends DataClass, Key extends Obj
     this.stampOwner,
     this.serverManagedColumns = const {},
     this.expectedColumns = const [],
+    this.columns = const {},
   });
 
   final TableInfo<Tbl, Row> table;
@@ -103,12 +104,17 @@ final class SyncEntity<Tbl extends Table, Row extends DataClass, Key extends Obj
   @override
   final List<String> expectedColumns;
 
+  /// Wire kind per SQL column name. Generated adapters populate this so
+  /// adapters never hand-map Drift types; hand-written entities may omit it.
+  final Map<String, SyncColumnKind> columns;
+
   @override
   SyncEntityRef get ref => SyncEntityRef(
     table: table.actualTableName,
     primaryKey: keyColumns,
     updatedAtColumn: updatedAtColumn,
     ownerColumn: ownerColumn,
+    columns: columns,
     serverManagedColumns: serverManagedColumns,
   );
 

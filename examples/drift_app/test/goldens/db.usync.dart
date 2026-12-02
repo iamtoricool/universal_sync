@@ -49,6 +49,13 @@ SyncEntity<Tasks, Task, String> tasksSyncEntity(AppDatabase db) {
     stampOwner: (companion, owner) => (companion as TasksCompanion).copyWith(userId: Value(owner)),
     serverManagedColumns: {db.tasks.updatedAt.name},
     expectedColumns: [for (final column in db.tasks.$columns) column.name],
+    columns: {
+      db.tasks.id.name: SyncColumnKind.text,
+      db.tasks.title.name: SyncColumnKind.text,
+      db.tasks.done.name: SyncColumnKind.boolean,
+      db.tasks.userId.name: SyncColumnKind.text,
+      db.tasks.updatedAt.name: SyncColumnKind.dateTime,
+    },
   );
 }
 
@@ -78,6 +85,10 @@ SyncEntity<Notes, Note, int> notesSyncEntity(AppDatabase db) {
     keyFromParts: (parts) => parts.first as int,
     keyPartsFromRow: (json) => <Object?>[json[db.notes.id.name]],
     expectedColumns: [for (final column in db.notes.$columns) column.name],
+    columns: {
+      db.notes.id.name: SyncColumnKind.integer,
+      db.notes.body.name: SyncColumnKind.text,
+    },
   );
 }
 
@@ -85,10 +96,18 @@ SyncEntity<Activities, Activity, String> activitiesSyncEntity(AppDatabase db) {
   final wireToDart = <String, String>{
     db.activities.id.name: 'id',
     db.activities.label.name: 'label',
+    db.activities.slug.name: 'slug',
+    db.activities.weight.name: 'weight',
+    db.activities.mapped.name: 'mapped',
+    db.activities.state.name: 'state',
   };
   final dartToWire = <String, String>{
     'id': db.activities.id.name,
     'label': db.activities.label.name,
+    'slug': db.activities.slug.name,
+    'weight': db.activities.weight.name,
+    'mapped': db.activities.mapped.name,
+    'state': db.activities.state.name,
   };
 
   return SyncEntity<Activities, Activity, String>(
@@ -107,6 +126,10 @@ SyncEntity<Activities, Activity, String> activitiesSyncEntity(AppDatabase db) {
     keyFromParts: (parts) => parts.first as String,
     keyPartsFromRow: (json) => <Object?>[json[db.activities.id.name]],
     expectedColumns: [for (final column in db.activities.$columns) column.name],
+    columns: {
+      db.activities.id.name: SyncColumnKind.text,
+      db.activities.label.name: SyncColumnKind.text,
+    },
   );
 }
 
