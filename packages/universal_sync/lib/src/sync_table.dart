@@ -266,7 +266,11 @@ final class SyncTable<Tbl extends Table, Row extends DataClass, Key extends Obje
     Map<String, Object?>? payload,
   }) {
     final now = _context.options.clock.now().toUtc();
-    final carried = _payload(payload);
+    // Coalescing may have turned the incoming operation into a delete (e.g. an
+    // update merged into a pending delete); a delete stores no row, so it
+    // carries no payload regardless of the incoming map.
+    final effectiveDelete = result.kind == SyncChangeKind.delete;
+    final carried = effectiveDelete ? null : _payload(payload);
     // ChangeCancelled carries no payload: a cancelled create+delete has no
     // row to attach, so a payload field there would always be null.
     if (result.cancelled) {

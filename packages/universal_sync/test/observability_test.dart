@@ -770,6 +770,38 @@ void main() {
       expect(coalesced.payload!['title'], 'v2');
     });
 
+    test('a coalesced delta merged into a delete carries no payload', () async {
+      // markDirty(delete) queues a delete without removing the local row, so a
+      // following patch coalesces an update into that pending delete. The
+      // merged entry is a delete (no stored row), so the event must not report
+      // the incoming delta even with emitPayloads on.
+      final clock = TestClock(DateTime.utc(2026));
+      final rig = await TestRig.create(
+        options: payloadOptions(clock, emit: true),
+      );
+      addTearDown(rig.dispose);
+      final events = <SyncEvent>[];
+      final sub = rig.sync.events.listen(events.add);
+      addTearDown(sub.cancel);
+
+      await rig.tasks.create(
+        TasksCompanion.insert(id: 't1', title: 'v1', updatedAt: rig.clock.now()),
+      );
+      await rig.tasks.markDirty('t1', kind: SyncChangeKind.delete);
+      await rig.tasks.patch('t1', TasksCompanion(title: const Value('v2')));
+      await Future<void>.delayed(Duration.zero);
+
+      // The last coalesce is the update merging into the pending delete.
+      final coalesced = events.whereType<ChangeCoalesced>().last;
+      expect(coalesced.payload, isNull);
+
+      // The stored outbox row is a delete with no row/delta JSON.
+      final entries = await rig.sync.journal.entriesForKey('tasks', ['t1']);
+      expect(entries.single.kind, SyncChangeKind.delete);
+      expect(entries.single.row, isNull);
+      expect(entries.single.delta, isNull);
+    });
+
     test('ChangeParked carries the parked row when enabled', () async {
       final clock = TestClock(DateTime.utc(2026));
       final rig = await TestRig.create(

@@ -70,11 +70,20 @@ final class OutboxEntry {
 final class EnqueueResult {
   const EnqueueResult({
     this.sequence,
+    this.kind,
     this.coalesced = false,
     this.cancelled = false,
   });
 
   final int? sequence;
+
+  /// The effective kind actually stored on the outbox row.
+  ///
+  /// Coalescing decides this, not the incoming operation: an `update` that
+  /// merges into a pending `delete` yields a `delete`. Callers that build an
+  /// event payload must use this rather than the kind they requested.
+  final SyncChangeKind? kind;
+
   final bool coalesced;
   final bool cancelled;
 }
@@ -179,7 +188,7 @@ final class SyncJournal {
               deltaJson: Value(delta == null ? null : jsonEncode(delta)),
             ),
           );
-      return EnqueueResult(sequence: sequence);
+      return EnqueueResult(sequence: sequence, kind: kind);
     }
 
     var newKind = kind;
@@ -202,6 +211,7 @@ final class SyncJournal {
               await clearTombstone(entity, keyParts);
               return EnqueueResult(
                 sequence: existing.sequence,
+                kind: SyncChangeKind.delete,
                 coalesced: true,
                 cancelled: true,
               );
@@ -253,7 +263,11 @@ final class SyncJournal {
       ),
     );
 
-    return EnqueueResult(sequence: existing.sequence, coalesced: true);
+    return EnqueueResult(
+      sequence: existing.sequence,
+      kind: newKind,
+      coalesced: true,
+    );
   }
 
   Future<OutboxEntry?> _findCoalescible(String entity, Uint8List hash) async {
