@@ -135,7 +135,29 @@ final class _MidOpenSwitchSession implements SyncSession {
   Future<void> close() => _changes.close();
 }
 
-/// A session whose [userId] getter throws on its second read.
+/// Wraps a transport and counts `close()` calls.
+final class _CountingCloseTransport extends SyncTransport {
+  _CountingCloseTransport(this._inner);
+
+  final SyncTransport _inner;
+  int closeCalls = 0;
+
+  @override
+  SyncTransportCapabilities get capabilities => _inner.capabilities;
+
+  @override
+  Future<PushOutcome> push(PushBatch batch) => _inner.push(batch);
+
+  @override
+  Future<PullPage> pull(PullPageRequest request) => _inner.pull(request);
+
+  @override
+  Future<void> close() async {
+    closeCalls++;
+    await _inner.close();
+  }
+}
+
 ///
 /// The constructor reads [userId] once (capturing `_lastUser`). The next read
 /// happens inside `_attachSession()`; throwing there exercises a failure in the
@@ -655,6 +677,25 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(await _outboxCount(db), 1);
     });
+
+    test('dispose is idempotent', () async {
+      final db = TestDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final counting = _CountingCloseTransport(FakeTransport());
+      final sync = await UniversalSync.open<TestDatabase>(
+        database: db,
+        entities: <SyncEntityBase>[tasksEntity(db)],
+        transport: counting,
+        session: _ControllableSession('alice'),
+        options: SyncOptions(clock: TestClock(DateTime.utc(2026))),
+      );
+
+      await sync.dispose();
+      await sync.dispose();
+
+      // A second dispose must not close the transport (or release leases) again.
+      expect(counting.closeCalls, 1);
+    });
   });
 
   group('emitPayloads', () {
@@ -808,6 +849,34 @@ void main() {
       await Future<void>.delayed(Duration.zero);
 
       expect(events.whereType<ChangeParked>().single.payload, isNull);
+    });
+
+    test('a delete ChangePushed carries no payload even when enabled', () async {
+      final rig = await TestRig.create(
+        options: SyncOptions(
+          clock: TestClock(DateTime.utc(2026)),
+          backoff: const FixedBackoff(Duration.zero),
+          autoDrain: false,
+          pullPageSize: 2,
+          emitPayloads: true,
+        ),
+      );
+      addTearDown(rig.dispose);
+      final events = <SyncEvent>[];
+      final sub = rig.sync.events.listen(events.add);
+      addTearDown(sub.cancel);
+
+      await rig.tasks.create(
+        TasksCompanion.insert(id: 't1', title: 'v1', updatedAt: rig.clock.now()),
+      );
+      await rig.tasks.remove('t1');
+      await rig.sync.drain();
+      await Future<void>.delayed(Duration.zero);
+
+      // A delete has no row, so its payload is null even with emitPayloads on.
+      final pushed = events.whereType<ChangePushed>().single;
+      expect(pushed.kind, SyncChangeKind.delete);
+      expect(pushed.payload, isNull);
     });
   });
 }

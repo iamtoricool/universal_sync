@@ -37,7 +37,8 @@ final class ChangePushed extends SyncEvent {
   final SyncChangeKind kind;
 
   /// Row or delta that was pushed, populated only when
-  /// [SyncOptions.emitPayloads] is enabled.
+  /// [SyncOptions.emitPayloads] is enabled. A `delete` carries no row, so its
+  /// payload is always `null`.
   final Map<String, Object?>? payload;
 }
 
@@ -53,7 +54,8 @@ final class ChangeCoalesced extends SyncEvent {
   final String keyJson;
 
   /// Row or delta that was merged into the outbox entry, populated only when
-  /// [SyncOptions.emitPayloads] is enabled.
+  /// [SyncOptions.emitPayloads] is enabled. A coalesced `delete` carries no
+  /// row, so its payload is always `null`.
   final Map<String, Object?>? payload;
 }
 
@@ -82,7 +84,8 @@ final class ChangeParked extends SyncEvent {
   final SyncFailure failure;
 
   /// Row or delta that was parked, populated only when
-  /// [SyncOptions.emitPayloads] is enabled.
+  /// [SyncOptions.emitPayloads] is enabled. A parked `delete` carries no row,
+  /// so its payload is always `null`.
   final Map<String, Object?>? payload;
 }
 

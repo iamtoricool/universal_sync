@@ -157,6 +157,9 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   StreamSubscription<String?>? _sessionSub;
   String? _lastUser;
 
+  /// Set once [dispose] (or [open]'s abort path) has torn the instance down.
+  bool _disposed = false;
+
   DateTime get _now => options.clock.now().toUtc();
 
   /// Whether a `notSent` failure may be trusted as "provably never delivered".
@@ -756,6 +759,10 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   Future<void> logout() => purge(localData: true);
 
   Future<void> dispose() async {
+    // Idempotent: a second call — or a call after a failed open already ran
+    // _abortOpen — must not release leases or close the transport again.
+    if (_disposed) return;
+    _disposed = true;
     _debounce?.cancel();
     await _sessionSub?.cancel();
     await journal.releaseAllLeases();
@@ -1357,6 +1364,8 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   /// controller would be unreachable. Cancelling the session listener prevents
   /// a later user switch from purging durable sync state through this orphan.
   Future<void> _abortOpen() async {
+    if (_disposed) return;
+    _disposed = true;
     await _sessionSub?.cancel();
     _sessionSub = null;
     _debounce?.cancel();
