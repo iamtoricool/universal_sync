@@ -13,7 +13,17 @@ class Tasks extends Table {
   Set<Column> get primaryKey => {id};
 }
 
-@DriftDatabase(tables: [Tasks])
+/// Second synced table, used to prove bootstrap progress spans entities.
+class Notes extends Table {
+  TextColumn get id => text()();
+  TextColumn get body => text()();
+  DateTimeColumn get updatedAt => dateTime()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+@DriftDatabase(tables: [Tasks, Notes])
 class TestDatabase extends _$TestDatabase {
   TestDatabase(super.e);
 

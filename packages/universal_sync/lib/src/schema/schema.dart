@@ -222,6 +222,49 @@ final class SyncSchema {
     return rows.map((row) => row.read<String>('name')).toSet();
   }
 
+  /// Pragmas reported in diagnostics, in the order they are read.
+  static const List<String> reportedPragmas = [
+    'journal_mode',
+    'synchronous',
+    'foreign_keys',
+    'busy_timeout',
+  ];
+
+  /// Reads the database's own `PRAGMA` values for [reportedPragmas].
+  ///
+  /// A pragma this database refuses to answer is omitted rather than guessed,
+  /// so callers can distinguish "reported as NORMAL" from "not readable".
+  Future<Map<String, String>> pragmaValues() async {
+    final values = <String, String>{};
+    for (final name in reportedPragmas) {
+      final value = await _pragmaValue(name);
+      if (value != null) values[name] = value;
+    }
+    return values;
+  }
+
+  Future<String?> _pragmaValue(String name) async {
+    const allowed = {
+      'journal_mode',
+      'synchronous',
+      'foreign_keys',
+      'busy_timeout',
+    };
+    // Names are a closed set: a `PRAGMA` statement cannot take a variable.
+    if (!allowed.contains(name)) return null;
+    try {
+      final rows = await db.customSelect('PRAGMA $name').get();
+      if (rows.isEmpty) return null;
+      final data = rows.first.data;
+      if (data.isEmpty) return null;
+      final value = data.values.first;
+      return value?.toString();
+    } on Object {
+      // A pragma the executor does not support is reported as absent.
+      return null;
+    }
+  }
+
   /// Reads a `us_meta` value, or `null` when absent.
   Future<String?> metaValue(String key) async {
     final rows = await db

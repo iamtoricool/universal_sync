@@ -36,3 +36,29 @@ SyncEntity<Tasks, Task, String> tasksEntity(TestDatabase db) => SyncEntity(
   serverManagedColumns: const {'updated_at'},
   expectedColumns: const ['id', 'title', 'done', 'user_id', 'updated_at'],
 );
+
+/// Second entity, used to prove bootstrap progress crosses table boundaries.
+SyncEntity<Notes, Note, String> notesEntity(TestDatabase db) => SyncEntity(
+  table: db.notes,
+  keyColumns: const ['id'],
+  keyOf: (note) => note.id,
+  whereKey: (table, key) => table.id.equals(key),
+  encode: (note) => {
+    'id': note.id,
+    'body': note.body,
+    'updated_at': note.updatedAt.toUtc().toIso8601String(),
+  },
+  decode: (json) => Note(
+    id: json['id'] as String,
+    body: json['body'] as String,
+    updatedAt: DateTime.parse(json['updated_at'] as String).toUtc(),
+  ),
+  keyParts: (key) => [key],
+  keyFromParts: (parts) => parts.first as String,
+  keyPartsFromRow: (json) => [json['id']],
+  updatedAtOf: (note) => note.updatedAt,
+  updatedAtColumn: 'updated_at',
+  stampUpdatedAt: (companion, now) => (companion as NotesCompanion).copyWith(updatedAt: Value(now)),
+  serverManagedColumns: const {'updated_at'},
+  expectedColumns: const ['id', 'body', 'updated_at'],
+);

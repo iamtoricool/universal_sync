@@ -61,6 +61,7 @@ final class SyncOptions {
   const SyncOptions({
     this.pushBatchSize = 50,
     this.pullPageSize = 500,
+    this.bootstrapChunkSize = 500,
     this.maxPayloadBytes = 1024 * 1024,
     this.maxBatchBytes = 4 * 1024 * 1024,
     this.backoff = const ExponentialBackoff(),
@@ -88,6 +89,13 @@ final class SyncOptions {
 
   final int pushBatchSize;
   final int pullPageSize;
+
+  /// Rows uploaded per transaction while bootstrapping an existing database.
+  ///
+  /// Each chunk commits its outbox upserts together with the bootstrap
+  /// progress marker, so an interrupted [bootstrap] resumes at the next chunk
+  /// instead of restarting the entity.
+  final int bootstrapChunkSize;
   final int maxPayloadBytes;
   final int maxBatchBytes;
   final Backoff backoff;
