@@ -281,6 +281,7 @@ final class SyncTable<Tbl extends Table, Row extends DataClass, Key extends Obje
           at: now,
           entity: table,
           keyJson: keyJson,
+          kind: result.kind,
           payload: carried,
         ),
       );

@@ -440,6 +440,19 @@ void main() {
       expect(statuses, isNot(contains(SyncStatus.schemaError)));
     });
 
+    test('a successful open emits idle on openStatus', () async {
+      final statuses = <SyncStatus>[];
+      final sub = UniversalSync.openStatus.listen(statuses.add);
+      addTearDown(sub.cancel);
+
+      final rig = await TestRig.create();
+      addTearDown(rig.dispose);
+
+      await Future<void>.delayed(Duration.zero);
+      // A startup subscriber sees recovery, not just failure.
+      expect(statuses, contains(SyncStatus.idle));
+    });
+
     test('a failed open leaves no session listener and never purges state', () async {
       final db = TestDatabase(NativeDatabase.memory());
       addTearDown(db.close);
@@ -793,6 +806,7 @@ void main() {
 
       // The last coalesce is the update merging into the pending delete.
       final coalesced = events.whereType<ChangeCoalesced>().last;
+      expect(coalesced.kind, SyncChangeKind.delete);
       expect(coalesced.payload, isNull);
 
       // The stored outbox row is a delete with no row/delta JSON.
@@ -800,6 +814,56 @@ void main() {
       expect(entries.single.kind, SyncChangeKind.delete);
       expect(entries.single.row, isNull);
       expect(entries.single.delta, isNull);
+    });
+
+    test('ChangeCoalesced reports the effective kind (upsert/update)', () async {
+      final clock = TestClock(DateTime.utc(2026));
+      final rig = await TestRig.create(
+        options: payloadOptions(clock, emit: true),
+      );
+      addTearDown(rig.dispose);
+      final events = <SyncEvent>[];
+      final sub = rig.sync.events.listen(events.add);
+      addTearDown(sub.cancel);
+
+      // create() -> upsert; patch() -> update merged into the upsert.
+      await rig.tasks.create(
+        TasksCompanion.insert(id: 't1', title: 'v1', updatedAt: rig.clock.now()),
+      );
+      await rig.tasks.patch('t1', TasksCompanion(title: const Value('v2')));
+      await Future<void>.delayed(Duration.zero);
+
+      // The event reports the merged kind (upsert), not the requested update.
+      final coalesced = events.whereType<ChangeCoalesced>().single;
+      expect(coalesced.kind, SyncChangeKind.upsert);
+      expect(coalesced.payload, isNotNull);
+    });
+
+    test('an update coalesced into a later delete reports delete', () async {
+      final clock = TestClock(DateTime.utc(2026));
+      final rig = await TestRig.create(
+        options: payloadOptions(clock, emit: true),
+      );
+      addTearDown(rig.dispose);
+      final events = <SyncEvent>[];
+      final sub = rig.sync.events.listen(events.add);
+      addTearDown(sub.cancel);
+
+      // create() -> upsert; patch() -> update; remove() -> delete that
+      // supersedes the pending update. The final coalesce is the delete.
+      await rig.tasks.create(
+        TasksCompanion.insert(id: 't1', title: 'v1', updatedAt: rig.clock.now()),
+      );
+      await rig.tasks.patch('t1', TasksCompanion(title: const Value('v2')));
+      await rig.tasks.remove('t1');
+      await Future<void>.delayed(Duration.zero);
+
+      final coalesced = events.whereType<ChangeCoalesced>().last;
+      expect(coalesced.kind, SyncChangeKind.delete);
+      expect(coalesced.payload, isNull);
+
+      final entry = (await rig.sync.journal.entriesForKey('tasks', ['t1'])).single;
+      expect(entry.kind, SyncChangeKind.delete);
     });
 
     test('ChangeParked carries the parked row when enabled', () async {

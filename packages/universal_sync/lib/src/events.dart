@@ -47,11 +47,20 @@ final class ChangeCoalesced extends SyncEvent {
     required super.at,
     required this.entity,
     required this.keyJson,
+    this.kind,
     this.payload,
   });
 
   final String entity;
   final String keyJson;
+
+  /// The effective kind stored on the merged outbox row after coalescing.
+  ///
+  /// This is not the kind the caller requested: an `update` merged into a
+  /// pending `delete` coalesces to `delete`. Consumers can distinguish
+  /// upsert/update/delete from the event even when [payload] is null because
+  /// payloads are disabled or the merged change is a delete.
+  final SyncChangeKind? kind;
 
   /// Row or delta that was merged into the outbox entry, populated only when
   /// [SyncOptions.emitPayloads] is enabled. A coalesced `delete` carries no

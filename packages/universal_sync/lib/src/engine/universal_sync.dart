@@ -138,6 +138,9 @@ final class UniversalSync<DB extends GeneratedDatabase> {
       await sync._abortOpen();
       rethrow;
     }
+    // Signal recovery to a startup subscriber: openStatus emits schemaError on
+    // failure, so a successful open emits idle for symmetry.
+    _openStatusController.add(SyncStatus.idle);
     return sync;
   }
 
@@ -203,6 +206,12 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   /// Process-wide: this is a single static stream shared by every [open] call
   /// in the isolate. It is never closed by [dispose] (there is no instance to
   /// own it), so subscribers should cancel their own subscriptions when done.
+  ///
+  /// These events carry no `installId`/`instanceId`: they are raised before
+  /// the instance exists (and, on failure, before any is returned), so there is
+  /// nothing to attribute them to. Correlate them with the surrounding startup
+  /// log instead, or use the instance's own `events`/`diagnostics()` once
+  /// [open] succeeds.
   static Stream<SyncEvent> get openEvents => _openEventsController.stream;
 
   static final StreamController<SyncStatus> _openStatusController = StreamController<SyncStatus>.broadcast();
@@ -211,7 +220,8 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   ///
   /// Emits [SyncStatus.schemaError] when schema validation fails, before
   /// [open] throws, so a startup indicator can reflect the failure even though
-  /// no instance is returned.
+  /// no instance is returned. A successful [open] emits [SyncStatus.idle], so a
+  /// subscriber can observe recovery.
   ///
   /// Process-wide and never disposed, like [openEvents]; cancel per-call
   /// subscriptions when finished.
