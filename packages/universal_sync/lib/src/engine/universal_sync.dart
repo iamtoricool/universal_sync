@@ -48,11 +48,27 @@ final class UniversalSync<DB extends GeneratedDatabase> {
       emit: _emit,
       onWrite: _scheduleAutoDrain,
     );
-    _sessionSub = session.userIdChanges.listen(_onUserChanged);
+    _events = StreamController<SyncEvent>.broadcast(onListen: _flushOpenEvents);
+    // The session listener is attached by [_attachSession] only after a
+    // successful validation: a listener attached here would outlive a failed
+    // open() (the caller never receives the instance) and a later user switch
+    // would purge durable sync state through an unreachable object.
   }
 
   /// Installs the sync schema, validates entities and capabilities, and
   /// recovers leases left behind by a previous process.
+  ///
+  /// Validation that can run once the engine exists — package-table shape,
+  /// declared entity columns, and transport capabilities — is performed on the
+  /// constructed instance. On failure the instance records
+  /// [SyncStatus.schemaError], emits [SyncSchemaMismatchEvent] on its streams,
+  /// mirrors it to [openEvents], and then `open()` rethrows the typed error so
+  /// the public contract is unchanged.
+  ///
+  /// [SyncSchemaTooNew] and other failures raised by the schema install itself
+  /// still propagate from within the install transaction: at that point the
+  /// sync tables the status/event streams depend on do not exist yet, so there
+  /// is no instance to report from.
   static Future<UniversalSync<DB>> open<DB extends GeneratedDatabase>({
     required DB database,
     required List<SyncEntityBase> entities,
@@ -72,22 +88,11 @@ final class UniversalSync<DB extends GeneratedDatabase> {
       byName[entity.ref.table] = entity;
     }
 
-    final capabilities = transport.capabilities;
-    for (final entity in entities) {
-      if (entity.ref.serverManagedColumns.isNotEmpty && !capabilities.serverTimestamps) {
-        throw SyncCapabilityMismatch(
-          entity: entity.ref.table,
-          requirement: 'server timestamps (server-managed columns are declared)',
-        );
-      }
-      if (entity.expectedColumns.isNotEmpty) {
-        await _validateEntityColumns(database, entity);
-      }
-    }
-
+    // Install without inline validation so the column/capability checks below
+    // run against a live instance and can be observed before open() rethrows.
     final schema = await SyncSchema.install(
       database,
-      validate: options.validateSchema,
+      validate: false,
     );
 
     final journal = SyncJournal(
@@ -96,9 +101,8 @@ final class UniversalSync<DB extends GeneratedDatabase> {
       options: options,
       clock: options.clock,
     );
-    await journal.recoverLeases();
 
-    return UniversalSync._(
+    final sync = UniversalSync._(
       db: database,
       entities: List.unmodifiable(entities),
       transport: transport,
@@ -113,6 +117,31 @@ final class UniversalSync<DB extends GeneratedDatabase> {
           'inst-${DateTime.now().toUtc().microsecondsSinceEpoch.toRadixString(36)}'
               '-${Random().nextInt(1 << 32).toRadixString(36)}',
     );
+
+    // Validate before recovering leases: the lease recovery runs generated
+    // queries over every column, so it must not run against a mismatched table.
+    // Any failure after construction must not leak a live, unreachable
+    // instance, so tear it down before rethrowing. This includes subscribing to
+    // the session: a failed startup purge or a session getter that throws would
+    // otherwise leave the subscription attached and the controllers open.
+    try {
+      await sync._validateOpen();
+      await journal.recoverLeases();
+      await sync._detectCascadeWarnings();
+      // Only a fully validated instance subscribes to the session; a listener
+      // attached earlier would survive a failed open() and could purge durable
+      // sync state when the user switches later. A user change during the
+      // awaits above has no subscriber yet (a broadcast stream drops it), so
+      // _attachSession reconciles the current user once listening.
+      await sync._attachSession();
+    } catch (_) {
+      await sync._abortOpen();
+      rethrow;
+    }
+    // Signal recovery to a startup subscriber: openStatus emits schemaError on
+    // failure, so a successful open emits idle for symmetry.
+    _openStatusController.add(SyncStatus.idle);
+    return sync;
   }
 
   final DB db;
@@ -131,6 +160,9 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   StreamSubscription<String?>? _sessionSub;
   String? _lastUser;
 
+  /// Set once [dispose] (or [open]'s abort path) has torn the instance down.
+  bool _disposed = false;
+
   DateTime get _now => options.clock.now().toUtc();
 
   /// Whether a `notSent` failure may be trusted as "provably never delivered".
@@ -143,7 +175,65 @@ final class UniversalSync<DB extends GeneratedDatabase> {
 
   // ── Public surface ────────────────────────────────────────────────────────
 
-  final StreamController<SyncEvent> _events = StreamController<SyncEvent>.broadcast();
+  late final StreamController<SyncEvent> _events;
+
+  /// Open-time events (schema warnings) recorded before any listener attached.
+  ///
+  /// `open()` runs its warnings before a caller can subscribe, so a plain
+  /// broadcast controller would drop them. They are buffered here and replayed
+  /// to the first listener on [events].
+  final List<SyncEvent> _openEventBuffer = [];
+  bool _openEventsFlushed = false;
+
+  /// Events raised by [open] even when it fails and returns no instance.
+  ///
+  /// Attach a listener before calling [open] to observe open-time validation
+  /// failures ([SyncSchemaMismatchEvent], [TransportContractViolation]) that
+  /// would otherwise be lost when [open] throws.
+  static final StreamController<SyncEvent> _openEventsController = StreamController<SyncEvent>.broadcast();
+
+  /// Broadcast stream of events that occur while [open] runs.
+  ///
+  /// Survives an unsuccessful [open]: subscribe first, then call [open]. This
+  /// includes [SyncSchemaWarning]s for `ON DELETE CASCADE` foreign keys and, on
+  /// failure, the [SyncSchemaMismatchEvent] that precedes the thrown error.
+  ///
+  /// A successful [open] also replays those warnings on the returned instance's
+  /// [events] stream. A caller that subscribes to **both** this stream and the
+  /// instance's [events] will therefore see each open-time warning twice; pick
+  /// one, or de-duplicate by [SyncEvent.at] and [SyncSchemaWarning.table].
+  ///
+  /// Process-wide: this is a single static stream shared by every [open] call
+  /// in the isolate. It is never closed by [dispose] (there is no instance to
+  /// own it), so subscribers should cancel their own subscriptions when done.
+  ///
+  /// These events carry no `installId`/`instanceId`: they are raised before
+  /// the instance exists (and, on failure, before any is returned), so there is
+  /// nothing to attribute them to. Correlate them with the surrounding startup
+  /// log instead, or use the instance's own `events`/`diagnostics()` once
+  /// [open] succeeds.
+  static Stream<SyncEvent> get openEvents => _openEventsController.stream;
+
+  static final StreamController<SyncStatus> _openStatusController = StreamController<SyncStatus>.broadcast();
+
+  /// Broadcast stream of [SyncStatus] transitions observed by [open].
+  ///
+  /// Emits [SyncStatus.schemaError] when schema validation fails, before
+  /// [open] throws, so a startup indicator can reflect the failure even though
+  /// no instance is returned. A successful [open] emits [SyncStatus.idle], so a
+  /// subscriber can observe recovery.
+  ///
+  /// Process-wide and never disposed, like [openEvents]; cancel per-call
+  /// subscriptions when finished.
+  static Stream<SyncStatus> get openStatus => _openStatusController.stream;
+
+  /// Warnings raised while validating the local schema at `open()`.
+  ///
+  /// Currently this reports synced tables that participate in an `ON DELETE
+  /// CASCADE`. The same warnings are delivered on [events] to the first
+  /// listener.
+  List<SyncSchemaWarning> get schemaWarnings => _schemaWarnings;
+  List<SyncSchemaWarning> _schemaWarnings = const [];
 
   Stream<SyncEvent> get events => _events.stream;
 
@@ -679,12 +769,16 @@ final class UniversalSync<DB extends GeneratedDatabase> {
   Future<void> logout() => purge(localData: true);
 
   Future<void> dispose() async {
+    // Idempotent: a second call — or a call after a failed open already ran
+    // _abortOpen — must not release leases or close the transport again.
+    if (_disposed) return;
+    _disposed = true;
     _debounce?.cancel();
     await _sessionSub?.cancel();
     await journal.releaseAllLeases();
     await transport.close();
-    await _events.close();
-    await _statusController.close();
+    if (!_events.isClosed) await _events.close();
+    if (!_statusController.isClosed) await _statusController.close();
   }
 
   // ── Drain internals ───────────────────────────────────────────────────────
@@ -942,6 +1036,7 @@ final class UniversalSync<DB extends GeneratedDatabase> {
                 entity: entry.entity,
                 keyJson: entry.keyJson,
                 kind: entry.kind,
+                payload: _payloadOf(entry),
               ),
             );
 
@@ -1032,6 +1127,7 @@ final class UniversalSync<DB extends GeneratedDatabase> {
                     entity: entry.entity,
                     keyJson: entry.keyJson,
                     failure: failure,
+                    payload: _payloadOf(entry),
                   ),
                 );
                 await _promoteNextAfterPark(adapter, entry);
@@ -1156,6 +1252,7 @@ final class UniversalSync<DB extends GeneratedDatabase> {
           entity: entry.entity,
           keyJson: entry.keyJson,
           failure: const PermanentFailure('base row no longer exists'),
+          payload: _payloadOf(entry),
         ),
       );
       return;
@@ -1221,13 +1318,70 @@ final class UniversalSync<DB extends GeneratedDatabase> {
 
   // ── Lifecycle helpers ─────────────────────────────────────────────────────
 
+  /// Row or delta carried by [entry], or `null` unless payloads are enabled.
+  ///
+  /// Returns a fresh map so listeners cannot mutate engine state through it.
+  Map<String, Object?>? _payloadOf(OutboxEntry entry) {
+    if (!options.emitPayloads) return null;
+    final source = entry.kind == SyncChangeKind.update ? entry.delta : entry.row;
+    return source == null ? null : Map<String, Object?>.of(source);
+  }
+
   void _emit(SyncEvent event) {
     if (!_events.isClosed) _events.add(event);
+  }
+
+  /// Replays buffered open-time warnings to the first [events] listener.
+  ///
+  /// Broadcast controllers drop events added before a listener exists, and
+  /// [open] raises warnings before callers can subscribe. This delivers them
+  /// once, to the first subscriber.
+  void _flushOpenEvents() {
+    if (_openEventsFlushed) return;
+    _openEventsFlushed = true;
+    final buffered = List<SyncEvent>.of(_openEventBuffer);
+    _openEventBuffer.clear();
+    for (final event in buffered) {
+      _emit(event);
+    }
   }
 
   void _setStatus(SyncStatus status) {
     _status = status;
     if (!_statusController.isClosed) _statusController.add(status);
+  }
+
+  /// Subscribes to the session once validation has passed.
+  ///
+  /// Also reconciles a change that fired during `open()`: `open` awaits
+  /// validation, lease recovery and cascade detection before attaching, and a
+  /// broadcast [SyncSession.userIdChanges] delivers nothing with no listener.
+  /// Re-reading [SyncSession.userId] here catches that window and runs the
+  /// `purgeOnUserChange` path, which would otherwise be skipped and leave the
+  /// previous user's unsynced writes queued under the new session.
+  Future<void> _attachSession() async {
+    _sessionSub = session.userIdChanges.listen(_onUserChanged);
+    final current = session.userId;
+    if (current != _lastUser) {
+      _lastUser = current;
+      if (options.purgeOnUserChange) await purge();
+    }
+  }
+
+  /// Tears down an instance that [open] constructed but will not return.
+  ///
+  /// A failed [open] leaves the caller no handle, so any live listener or open
+  /// controller would be unreachable. Cancelling the session listener prevents
+  /// a later user switch from purging durable sync state through this orphan.
+  Future<void> _abortOpen() async {
+    if (_disposed) return;
+    _disposed = true;
+    await _sessionSub?.cancel();
+    _sessionSub = null;
+    _debounce?.cancel();
+    _debounce = null;
+    if (!_events.isClosed) await _events.close();
+    if (!_statusController.isClosed) await _statusController.close();
   }
 
   void _onUserChanged(String? userId) {
@@ -1250,11 +1404,175 @@ final class UniversalSync<DB extends GeneratedDatabase> {
     });
   }
 
+  // ── Open-time validation and observability ────────────────────────────────
+
+  /// Runs validation that needs a constructed instance, reporting failures on
+  /// the instance's own streams before rethrowing.
+  ///
+  /// The public [open] contract is unchanged: callers still see a typed error.
+  /// The difference is that callers already listening on [events],
+  /// [statusStream] or [UniversalSync.openEvents] can observe it, and
+  /// [status] reflects [SyncStatus.schemaError] rather than staying `idle`.
+  Future<void> _validateOpen() async {
+    try {
+      if (options.validateSchema) await schema.validate();
+      await _validateEntities();
+    } on SyncSchemaMismatch catch (error) {
+      _reportSchemaFailure(error.toString());
+      rethrow;
+    } on SyncCapabilityMismatch catch (error) {
+      // A capability gap is not a schema error, so it does not set
+      // schemaError, but it is still observable before open() rethrows.
+      _lastError = error.toString();
+      final event = TransportContractViolation(at: _now, message: error.toString());
+      _emit(event);
+      _openEventsController.add(event);
+      rethrow;
+    }
+  }
+
+  /// Checks every registered entity against capabilities and physical columns.
+  Future<void> _validateEntities() async {
+    final capabilities = transport.capabilities;
+    for (final entity in entities) {
+      if (entity.ref.serverManagedColumns.isNotEmpty && !capabilities.serverTimestamps) {
+        throw SyncCapabilityMismatch(
+          entity: entity.ref.table,
+          requirement: 'server timestamps (server-managed columns are declared)',
+        );
+      }
+      if (entity.expectedColumns.isNotEmpty) {
+        await _validateEntityColumns(db, entity);
+      }
+    }
+  }
+
+  /// Records a schema validation failure on every observable channel and sets
+  /// the status, without throwing.
+  void _reportSchemaFailure(String message) {
+    _lastError = message;
+    final event = SyncSchemaMismatchEvent(at: _now, message: message);
+    _emit(event);
+    _openEventsController.add(event);
+    _openStatusController.add(SyncStatus.schemaError);
+    _setStatus(SyncStatus.schemaError);
+  }
+
+  /// Warns about `ON DELETE CASCADE` foreign keys involving synced tables.
+  ///
+  /// A cascade runs inside SQLite and bypasses the typed facade, so the delete
+  /// never reaches the outbox and is never pushed (PLAN §7). Detection is
+  /// best-effort: PRAGMA failures are tolerated, and the declared action is
+  /// reported even when `PRAGMA foreign_keys` is off (the catalog still
+  /// reports it; only enforcement is skipped).
+  Future<void> _detectCascadeWarnings() async {
+    // SQLite table names are case-insensitive, and `PRAGMA foreign_key_list`
+    // echoes the referenced name exactly as it was written in the child's DDL.
+    // Key by lower-case spelling so `REFERENCES Tasks(id)` against a registered
+    // `tasks` table is still detected, and keep the registered spelling to
+    // report, so consumers keyed on `entity.ref.table` match.
+    final syncedByLower = {for (final entity in entities) entity.ref.table.toLowerCase(): entity.ref.table};
+    bool isSynced(String name) => syncedByLower.containsKey(name.toLowerCase());
+    final warnings = <SyncSchemaWarning>[];
+    final seen = <String>{};
+
+    void add({
+      required String table,
+      required String owner,
+      required ForeignKeyRef fk,
+      required bool inbound,
+    }) {
+      // `owner` is the table that declares the constraint, so two different
+      // child tables referencing the same synced table stay distinct. Compare
+      // case-insensitively, since the same table may be spelled differently.
+      final dedupe = '${owner.toLowerCase()}|${fk.referencedTable.toLowerCase()}|${fk.fromColumn}';
+      if (!seen.add(dedupe)) return;
+      // For an outbound cascade the "other" table is the one the synced table
+      // points at. For an inbound cascade it is the declaring child table, so
+      // `table` and `referencedTable` stay distinct and the child is named.
+      final other = inbound ? owner : fk.referencedTable;
+      final direction = inbound
+          ? 'deleting a row in "$table" cascades into "$owner"'
+          : 'deleting a row cascaded from "$other"';
+      warnings.add(
+        SyncSchemaWarning(
+          at: _now,
+          table: table,
+          referencedTable: other,
+          action: fk.onDelete,
+          message:
+              'Table "$table" participates in ON DELETE CASCADE ($direction). '
+              'Cascade deletes bypass the sync facade, so they never reach the '
+              'outbox and will not be pushed. Delete through the typed facade '
+              'or remove the cascade.',
+        ),
+      );
+    }
+
+    // Outbound: the synced table declares the cascade to another table. Iterate
+    // the registered spellings; PRAGMA resolves the name case-insensitively.
+    for (final table in syncedByLower.values) {
+      for (final fk in await _safeForeignKeys(table)) {
+        if (fk.cascadesOnDelete) {
+          add(table: table, owner: table, fk: fk, inbound: false);
+        }
+      }
+    }
+
+    // Inbound: another table cascades into a synced table. SQLite does not
+    // index this direction, so scan every non-synced table's foreign keys.
+    for (final owner in await _allTableNames()) {
+      if (isSynced(owner)) continue;
+      for (final fk in await _safeForeignKeys(owner)) {
+        if (fk.cascadesOnDelete && isSynced(fk.referencedTable)) {
+          add(
+            // Report the registered spelling, not the child's spelling.
+            table: syncedByLower[fk.referencedTable.toLowerCase()]!,
+            owner: owner,
+            fk: fk,
+            inbound: true,
+          );
+        }
+      }
+    }
+
+    if (warnings.isEmpty) return;
+    _schemaWarnings = List.unmodifiable(warnings);
+    for (final warning in warnings) {
+      if (!_openEventsFlushed) _openEventBuffer.add(warning);
+      _openEventsController.add(warning);
+    }
+  }
+
+  Future<List<ForeignKeyRef>> _safeForeignKeys(String table) async {
+    try {
+      return await schema.foreignKeysOf(table);
+    } catch (_) {
+      // PRAGMA foreign_key_list is unavailable or the table vanished between
+      // the name scan and this call; skip rather than fail open().
+      return const [];
+    }
+  }
+
+  Future<List<String>> _allTableNames() async {
+    try {
+      final rows = await db
+          .customSelect(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name NOT LIKE 'sqlite_%'",
+          )
+          .get();
+      return [for (final row in rows) row.read<String>('name')];
+    } catch (_) {
+      return const [];
+    }
+  }
+
   static Future<void> _validateEntityColumns(
     GeneratedDatabase db,
     SyncEntityBase entity,
   ) async {
-    final rows = await db.customSelect('PRAGMA table_info(${entity.ref.table})').get();
+    final rows = await db.customSelect('PRAGMA table_info(${quoteIdentifier(entity.ref.table)})').get();
     final actual = rows.map((row) => row.read<String>('name')).toSet();
     final missing = entity.expectedColumns.where((c) => !actual.contains(c)).toSet();
     if (missing.isNotEmpty) {

@@ -95,6 +95,53 @@ const List<String> kSyncSchemaSql = [
     ON us_dead_letters(failed_at)''',
 ];
 
+/// Quotes a SQLite identifier for use in a statement.
+///
+/// Table names come from generated code but may still contain spaces or
+/// reserved words. Doubling embedded double quotes makes the identifier safe
+/// inside a double-quoted string, so `PRAGMA` arguments cannot be broken by
+/// the name.
+String quoteIdentifier(String name) => '"${name.replaceAll('"', '""')}"';
+
+/// One row of `PRAGMA foreign_key_list(<table>)`.
+final class ForeignKeyRef {
+  const ForeignKeyRef({
+    required this.id,
+    required this.referencedTable,
+    required this.fromColumn,
+    required this.toColumn,
+    required this.onDelete,
+    required this.onUpdate,
+  });
+
+  /// Identifier of the foreign key within the table (`fk.id`).
+  final int id;
+
+  /// Table referenced by the constraint.
+  final String referencedTable;
+
+  /// Column on the owning table.
+  final String fromColumn;
+
+  /// Column on [referencedTable], or `null` when SQLite omits the target
+  /// (implicit primary key reference).
+  final String? toColumn;
+
+  /// Declared `on_delete` action, upper-cased (`NO ACTION`, `CASCADE`, ...).
+  final String onDelete;
+
+  /// Declared `on_update` action, upper-cased.
+  final String onUpdate;
+
+  /// Whether deleting the referenced row cascades into this table.
+  bool get cascadesOnDelete => onDelete == 'CASCADE';
+
+  @override
+  String toString() =>
+      'ForeignKeyRef($fromColumn -> $referencedTable.$toColumn, '
+      'onDelete: $onDelete)';
+}
+
 /// Thrown when the database contains a newer sync schema than this package.
 class SyncSchemaTooNew implements Exception {
   const SyncSchemaTooNew({required this.found, required this.supported});
@@ -218,7 +265,7 @@ final class SyncSchema {
   }
 
   Future<Set<String>> _columnsOf(String table) async {
-    final rows = await db.customSelect('PRAGMA table_info($table)').get();
+    final rows = await db.customSelect('PRAGMA table_info(${quoteIdentifier(table)})').get();
     return rows.map((row) => row.read<String>('name')).toSet();
   }
 
@@ -263,6 +310,39 @@ final class SyncSchema {
       // A pragma the executor does not support is reported as absent.
       return null;
     }
+  }
+
+  /// Reads `PRAGMA foreign_key_list(<table>)` into typed rows.
+  ///
+  /// SQLite reports the declared `on_delete`/`on_update` actions here even when
+  /// `PRAGMA foreign_keys` is disabled; only enforcement is skipped, not the
+  /// catalog. A table with no foreign keys (or that does not exist) yields an
+  /// empty list rather than throwing.
+  Future<List<ForeignKeyRef>> foreignKeysOf(String table) async {
+    final rows = await db.customSelect('PRAGMA foreign_key_list(${quoteIdentifier(table)})').get();
+    return [
+      for (final row in rows)
+        ForeignKeyRef(
+          id: row.read<int>('id'),
+          referencedTable: row.read<String>('table'),
+          fromColumn: row.read<String>('from'),
+          toColumn: row.readNullable<String>('to'),
+          onDelete: row.read<String>('on_delete').toUpperCase(),
+          onUpdate: row.read<String>('on_update').toUpperCase(),
+        ),
+    ];
+  }
+
+  /// Whether `PRAGMA foreign_keys` is enabled for this connection.
+  ///
+  /// When it is off, SQLite does not enforce foreign keys, so a declared
+  /// `ON DELETE CASCADE` never runs and the warning is advisory only. Callers
+  /// should still surface the declaration because the next connection may
+  /// enable it.
+  Future<bool> foreignKeysEnabled() async {
+    final rows = await db.customSelect('PRAGMA foreign_keys').get();
+    if (rows.isEmpty) return false;
+    return rows.first.read<int>('foreign_keys') == 1;
   }
 
   /// Reads a `us_meta` value, or `null` when absent.
