@@ -121,21 +121,23 @@ final class UniversalSync<DB extends GeneratedDatabase> {
     // Validate before recovering leases: the lease recovery runs generated
     // queries over every column, so it must not run against a mismatched table.
     // Any failure after construction must not leak a live, unreachable
-    // instance, so tear it down before rethrowing.
+    // instance, so tear it down before rethrowing. This includes subscribing to
+    // the session: a failed startup purge or a session getter that throws would
+    // otherwise leave the subscription attached and the controllers open.
     try {
       await sync._validateOpen();
       await journal.recoverLeases();
       await sync._detectCascadeWarnings();
+      // Only a fully validated instance subscribes to the session; a listener
+      // attached earlier would survive a failed open() and could purge durable
+      // sync state when the user switches later. A user change during the
+      // awaits above has no subscriber yet (a broadcast stream drops it), so
+      // _attachSession reconciles the current user once listening.
+      await sync._attachSession();
     } catch (_) {
       await sync._abortOpen();
       rethrow;
     }
-    // Only a fully validated instance subscribes to the session; a listener
-    // attached earlier would survive a failed open() and could purge durable
-    // sync state when the user switches later.
-    // A user change during the awaits above has no subscriber yet (a broadcast
-    // stream drops it), so reconcile once the listener is attached.
-    await sync._attachSession();
     return sync;
   }
 

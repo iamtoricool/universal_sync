@@ -135,6 +135,35 @@ final class _MidOpenSwitchSession implements SyncSession {
   Future<void> close() => _changes.close();
 }
 
+/// A session whose [userId] getter throws on its second read.
+///
+/// The constructor reads [userId] once (capturing `_lastUser`). The next read
+/// happens inside `_attachSession()`; throwing there exercises a failure in the
+/// attach path after the listener is already subscribed.
+final class _ThrowingUserIdSession implements SyncSession {
+  _ThrowingUserIdSession(this._userId);
+
+  final String? _userId;
+  final StreamController<String?> _changes = StreamController<String?>.broadcast();
+  int _reads = 0;
+
+  @override
+  String? get userId {
+    _reads++;
+    if (_reads >= 2) throw StateError('session not ready');
+    return _userId;
+  }
+
+  @override
+  Stream<String?> get userIdChanges => _changes.stream;
+
+  bool get hasListener => _changes.hasListener;
+
+  void changeTo(String? userId) => _changes.add(userId);
+
+  Future<void> close() => _changes.close();
+}
+
 void main() {
   group('ON DELETE CASCADE detection at open()', () {
     test('warns when a synced table declares an outbound cascade', () async {
@@ -576,6 +605,54 @@ void main() {
       addTearDown(sync.dispose);
 
       expect(session.userId, 'bob');
+      expect(await _outboxCount(db), 1);
+    });
+
+    test('a failure while attaching the session tears the instance down', () async {
+      final db = TestDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      // Seed a durable pending outbox row that an orphan would otherwise purge.
+      await db.select(db.tasks).get();
+      final seed = await UniversalSync.open<TestDatabase>(
+        database: db,
+        entities: <SyncEntityBase>[tasksEntity(db)],
+        transport: FakeTransport(),
+        session: _ControllableSession('alice'),
+        options: SyncOptions(
+          clock: TestClock(DateTime.utc(2026)),
+          purgeOnUserChange: false,
+        ),
+      );
+      await seed
+          .table(tasksEntity(db))
+          .create(
+            TasksCompanion.insert(id: 't1', title: 'v1', updatedAt: DateTime.utc(2026)),
+          );
+      await seed.dispose();
+      expect(await _outboxCount(db), 1);
+
+      // `userId` throws on the second read, which happens inside _attachSession
+      // after the listener is subscribed.
+      final session = _ThrowingUserIdSession('alice');
+      addTearDown(session.close);
+      await expectLater(
+        UniversalSync.open<TestDatabase>(
+          database: db,
+          entities: <SyncEntityBase>[tasksEntity(db)],
+          transport: FakeTransport(),
+          session: session,
+        ),
+        throwsA(isA<StateError>()),
+      );
+
+      // The failed open must have torn the instance down: no live listener.
+      expect(session.hasListener, isFalse);
+
+      // A later user change must not purge through an orphaned engine.
+      session.changeTo('bob');
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
       expect(await _outboxCount(db), 1);
     });
   });
